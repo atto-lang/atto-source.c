@@ -37,8 +37,8 @@ export function emit(p) {
   }
   if (p.counter)
     lines.push(
-      ' int64_t n;while(scanf("%" SCNd64,&n)==1){',
-      '  int64_t value=receive(&a0,n);if(!a0.ready){a0=spawn(s0);continue;}',
+      ' unsigned restarts=0;int64_t n;while(scanf("%" SCNd64,&n)==1){',
+      '  int64_t value=receive(&a0,n);if(!a0.ready){if(restarts++==16){fputs("E_RESTART_LIMIT",stderr);atto_unreachable();}a0=spawn(s0);continue;}',
       '  atto_print_i64(value);atto_print_newline();',
       ' }',
     );

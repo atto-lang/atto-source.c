@@ -419,7 +419,9 @@ fn emit_program(p:&TProgram,plan:Option<&actor_init::Plan>)->R<String>{
     )
     .unwrap();
     out.push_str("#include \"atto_rt.h\"\n\n");
-    if plan.is_some(){out.push_str(include_str!("actor_runtime.c.inc"));}
+    if let Some(plan)=&plan {
+        writeln!(out,"#define ATTO_INIT_SLOTS {}",plan.slots).unwrap();
+        out.push_str(include_str!("actor_runtime.c.inc"));}
     // At least one byte so the array is valid C even without literals.
     let data: Vec<String> = if p.data.is_empty() {
         vec!["0".into()]
@@ -447,19 +449,48 @@ fn emit_program(p:&TProgram,plan:Option<&actor_init::Plan>)->R<String>{
             }
             writeln!(out,"{} {{",signature(p,i)?).unwrap();
             out.push_str("    if (actors->count == 16 || actors->current) atto_unreachable();\n");
+            out.push_str("#ifdef ATTO_ACTOR_RESTART_LIMIT\n");
+            for (k,arg) in args.iter().skip(1).enumerate() {
+                writeln!(out,"    actors->snapshot[actors->count+1][{k}] = {arg};").unwrap();
+            }
+            out.push_str("#endif\n");
             writeln!(out,"    int64_t state = {init}({});",args.join(", ")).unwrap();
             out.push_str("    actors->state[++actors->count] = state;\n    return actors->count;\n}\n");
         }else{function(p, i, f, &mut out)?;}
     }
     let entry = fn_name(p, p.main)?;
-    if plan.is_some(){
+    if let Some(plan)=&plan {
         let receive=fn_name(p,p.actors[0].receive.unwrap())?;
+        let start=p.funcs.iter().position(|f|f.name==plan.start()).ok_or_else(||unsupported("missing startup"))?;
+        let init=fn_name(p,start as u32)?;
+        let args=(0..plan.slots).map(|i|format!(", actors->snapshot[id][{i}]")).collect::<String>();
+        writeln!(out,r#"static void dispatch(AttoActors *actors, int64_t value) {{
+    const int id = actors->current;
+#ifdef ATTO_ACTOR_RESTART_LIMIT
+    jmp_buf fault;
+    if (setjmp(fault)) {{
+        atto_receiver_fault = NULL;
+        actors->restarts[id]++;
+        actors->seq[id] = actors->state[id] = 0;
+        actors->state[id] = {init}(actors{args});
+        if (actors->restarts[id] == ATTO_ACTOR_RESTART_LIMIT)
+            for (int i = 0; i < ATTO_INIT_SLOTS; ++i) actors->snapshot[id][i] = 0;
+        return;
+    }}
+    if (actors->restarts[id] < ATTO_ACTOR_RESTART_LIMIT)
+        atto_receiver_fault = &fault;
+#endif
+    {receive}(actors, value, actors->seq[id]++);
+#ifdef ATTO_ACTOR_RESTART_LIMIT
+    atto_receiver_fault = NULL;
+#endif
+}}"#).unwrap();
         out.push_str("int64_t atto_guest_main(void) {\n    AttoActors actors = {0};\n");
         if main.ret==Type::Void{writeln!(out,"    {entry}(&actors); int64_t result=0;").unwrap();}
         else{writeln!(out,"    int64_t result={entry}(&actors);").unwrap();}
         out.push_str("    for (int32_t i=0; i<actors.tail; ++i) {\n        actors.current = actors.dest[i];\n");
-        writeln!(out,"        {receive}(&actors, actors.mail[i], actors.seq[actors.current]++);").unwrap();
-        out.push_str("    }\n    return result;\n}\n");
+        writeln!(out,"        dispatch(&actors, actors.mail[i]);").unwrap();
+        out.push_str("    }\n#ifdef ATTO_ACTOR_RESTART_LIMIT\n    for (int id=1; id<=actors.count; ++id) {\n        volatile int64_t *row = actors.snapshot[id];\n        for (int i=0; i<ATTO_INIT_SLOTS; ++i) row[i]=0;\n    }\n#endif\n    return result;\n}\n");
     }else if main.ret == Type::Void {
         writeln!(out, "int64_t atto_guest_main(void) {{\n    {entry}();\n    return 0;\n}}").unwrap();
     } else {

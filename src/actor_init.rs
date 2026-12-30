@@ -177,23 +177,26 @@ pub fn lower(tokens: &mut Vec<Token>) -> R<Option<Plan>> {
         .collect::<Vec<_>>()
         .join(",");
     let mut helpers = generated(&format!("fnc {}({params}): int {{ return", plan.start()))?;
-    loop {
-        c.word(&data)?;
-        c.need(Dot)?;
-        let key = c.name()?;
-        let slot = keys
-            .iter()
-            .position(|k| k == &key)
-            .ok_or_else(|| c.err("E_INIT_UNKNOWN"))?;
-        helpers.extend(generated(&format!("slot{slot}"))?);
-        if c.eat(Semi) {
-            break;
-        }
-        if !c.at(&Plus) && !c.at(&Minus) {
+    // Keep arithmetic in the checked frontend. Only schema projections
+    // become parameter names, so the helper cannot capture parent locals.
+    while !c.eat(Semi) {
+        if c.eat(id(&data)) {
+            c.need(Dot)?;
+            let key = c.name()?;
+            let slot = keys
+                .iter()
+                .position(|k| k == &key)
+                .ok_or_else(|| c.err("E_INIT_UNKNOWN"))?;
+            helpers.extend(generated(&format!("slot{slot}"))?);
+        } else if matches!(
+            tokens[c.i].tok,
+            Int(_) | Plus | Minus | Star | LParen | RParen
+        ) {
+            helpers.push(tokens[c.i].clone());
+            c.i += 1;
+        } else {
             return Err(c.err("E_INIT_TYPE"));
         }
-        helpers.push(tokens[c.i].clone());
-        c.i += 1;
     }
     helpers.extend(generated("; }")?);
     c.word("return")?;
@@ -225,6 +228,21 @@ pub fn lower(tokens: &mut Vec<Token>) -> R<Option<Plan>> {
             if braces == 0 {
                 main_body = false;
             }
+        }
+        // Infer the actor type for the short immutable spawn binding.
+        if main_body
+            && braces > 0
+            && c.at(&id("const"))
+            && tokens.get(c.i + 1).is_some_and(|t| t.tok == id("ActorRef"))
+            && tokens
+                .get(c.i + 2)
+                .is_some_and(|t| matches!(t.tok, Ident(_)))
+            && tokens.get(c.i + 3).is_some_and(|t| t.tok == Assign)
+            && tokens.get(c.i + 4).is_some_and(|t| t.tok == id("spawn"))
+        {
+            out.extend(generated("val")?);
+            c.i += 2;
+            continue;
         }
         if !c.eat(id("spawn")) {
             out.push(tokens[c.i].clone());
