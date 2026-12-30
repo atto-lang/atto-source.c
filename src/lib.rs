@@ -11,6 +11,7 @@
 //! * signed arithmetic only through the checked helpers in `atto_rt.h`;
 //! * output is a pure function of the source (no hash maps, clocks, randomness).
 
+mod actor_init;
 use atto_compiler::ast::{BinOp, Type};
 use atto_compiler::check::{self, Builtin, Import, TExpr, TFunc, TProgram, TStmt, TE};
 use atto_compiler::{lexer, parser, Diagnostic, Pos};
@@ -48,7 +49,12 @@ pub fn check_source(source: &str) -> R<TProgram> {
 
 /// Compile one `.atto` source to a C11 translation unit.
 pub fn compile_to_c(source: &str) -> R<String> {
-    emit(&check_source(source)?)
+    if source.len()>atto_compiler::SOURCE_CAP { return Err(Diagnostic::new(
+        Pos{line:1,col:1},"E_SOURCE_LIMIT","source exceeds the frontend size limit")); }
+    let mut tokens=lexer::lex(source)?;
+    let plan=actor_init::lower(&mut tokens)?;
+    let program=parser::Parser::new(tokens).parse_program()?;
+    emit_program(&check::check(&program)?, plan.as_ref())
 }
 
 /// Reference guest Wasm from the same frontend, used by the parity harness.
@@ -59,7 +65,7 @@ pub fn compile_reference_wasm(source: &str) -> R<Vec<u8>> {
 fn cty(t: Type) -> R<&'static str> {
     match t {
         Type::Int => Ok("int64_t"),
-        Type::Bool => Ok("int32_t"),
+        Type::Bool | Type::ActorRef(_) => Ok("int32_t"),
         Type::Void => Ok("void"),
         other => Err(unsupported(format!("values of type {other:?}"))),
     }
@@ -194,11 +200,20 @@ impl<'p> FnCx<'p> {
                 self.close("");
                 t
             }
+            TExpr::GlobalGet(0) if !self.p.actors.is_empty() => "actors->state[actors->current]".into(),
+            TExpr::Send {target,value} if !self.p.actors.is_empty() => {
+                if value.ty!=Type::Int{return Err(unsupported("non-integer mail"));}
+                let target=self.atom(target)?;
+                let value=self.atom(value)?;
+                self.line(&format!("atto_enqueue(actors,{target},{value});"));
+                String::new()
+            }
             TExpr::Call(i, args) => {
                 let mut vals = Vec::with_capacity(args.len());
                 for a in args {
                     vals.push(self.atom(a)?);
                 }
+                if !self.p.actors.is_empty(){vals.insert(0,"actors".to_string());}
                 let call = format!("{}({})", fn_name(self.p, *i)?, vals.join(", "));
                 if e.ty == Type::Void {
                     self.line(&format!("{call};"));
@@ -246,6 +261,10 @@ impl<'p> FnCx<'p> {
 
     fn stmt(&mut self, s: &TStmt) -> R<()> {
         match s {
+            TStmt::GlobalSet(0,v) if !self.p.actors.is_empty() => {
+                let value=self.atom(v)?;
+                self.line(&format!("actors->state[actors->current]={value};"));
+            }
             TStmt::Set(i, v) => {
                 let x = self.atom(v)?;
                 self.line(&format!("v{i} = {x};"));
@@ -326,12 +345,13 @@ impl<'p> FnCx<'p> {
 
 fn signature(p: &TProgram, i: usize) -> R<String> {
     let f = &p.funcs[i];
-    let params = f
+    let mut params = f
         .params
         .iter()
         .enumerate()
         .map(|(j, t)| Ok(format!("{} v{j}", cty(*t)?)))
         .collect::<R<Vec<_>>>()?;
+    if !p.actors.is_empty(){params.insert(0,"AttoActors *actors".into());}
     Ok(format!(
         "static {} {}({})",
         cty(f.ret)?,
@@ -362,11 +382,17 @@ fn function(p: &TProgram, i: usize, f: &TFunc, out: &mut String) -> R<()> {
 }
 
 /// Emit one C11 translation unit for a checked program.
-pub fn emit(p: &TProgram) -> R<String> {
+pub fn emit(p: &TProgram) -> R<String> {emit_program(p,None)}
+
+fn emit_program(p:&TProgram,plan:Option<&actor_init::Plan>)->R<String>{
+    if plan.is_some() && (p.actors.len()!=1 || p.actors[0].inits.len()!=1 ||
+        p.actors[0].receive.is_none() || p.globals.len()!=1){
+        return Err(unsupported("non-scalar actor layout"));
+    }
     if p.heap {
         return Err(unsupported("classes or heap objects"));
     }
-    if !p.actors.is_empty() || !p.globals.is_empty() {
+    if plan.is_none() && (!p.actors.is_empty() || !p.globals.is_empty()) {
         return Err(unsupported("actors"));
     }
     if !p.generators.is_empty() {
@@ -376,6 +402,7 @@ pub fn emit(p: &TProgram) -> R<String> {
         return Err(unsupported("throw or trap expressions"));
     }
     if let Some(bad) = p.imports.iter().find(|i| {
+        if plan.is_some() && matches!(i,Import::ActorSpawn|Import::ActorSend){return false;}
         !matches!(i, Import::PrintI64 | Import::PrintBool | Import::PrintStr | Import::PrintNewline)
     }) {
         return Err(unsupported(format!("the host import {}", bad.name())));
@@ -392,6 +419,7 @@ pub fn emit(p: &TProgram) -> R<String> {
     )
     .unwrap();
     out.push_str("#include \"atto_rt.h\"\n\n");
+    if plan.is_some(){out.push_str(include_str!("actor_runtime.c.inc"));}
     // At least one byte so the array is valid C even without literals.
     let data: Vec<String> = if p.data.is_empty() {
         vec!["0".into()]
@@ -409,10 +437,30 @@ pub fn emit(p: &TProgram) -> R<String> {
     }
     out.push('\n');
     for (i, f) in p.funcs.iter().enumerate() {
-        function(p, i, f, &mut out)?;
+        if let Some((plan,order))=plan.and_then(|plan|plan.site(&f.name).map(|order|(plan,order))){
+            let init=p.funcs.iter().position(|f|f.name==plan.start()).ok_or_else(||unsupported("missing startup"))?;
+            let init=fn_name(p,init as u32)?;
+            let mut args=vec!["actors".to_string()];
+            for k in 0..plan.slots {
+                let j=order.iter().position(|&idx|idx==k).ok_or_else(||unsupported("missing argument"))?;
+                args.push(format!("v{j}"));
+            }
+            writeln!(out,"{} {{",signature(p,i)?).unwrap();
+            out.push_str("    if (actors->count == 16 || actors->current) atto_unreachable();\n");
+            writeln!(out,"    int64_t state = {init}({});",args.join(", ")).unwrap();
+            out.push_str("    actors->state[++actors->count] = state;\n    return actors->count;\n}\n");
+        }else{function(p, i, f, &mut out)?;}
     }
     let entry = fn_name(p, p.main)?;
-    if main.ret == Type::Void {
+    if plan.is_some(){
+        let receive=fn_name(p,p.actors[0].receive.unwrap())?;
+        out.push_str("int64_t atto_guest_main(void) {\n    AttoActors actors = {0};\n");
+        if main.ret==Type::Void{writeln!(out,"    {entry}(&actors); int64_t result=0;").unwrap();}
+        else{writeln!(out,"    int64_t result={entry}(&actors);").unwrap();}
+        out.push_str("    for (int32_t i=0; i<actors.tail; ++i) {\n        actors.current = actors.dest[i];\n");
+        writeln!(out,"        {receive}(&actors, actors.mail[i], actors.seq[actors.current]++);").unwrap();
+        out.push_str("    }\n    return result;\n}\n");
+    }else if main.ret == Type::Void {
         writeln!(out, "int64_t atto_guest_main(void) {{\n    {entry}();\n    return 0;\n}}").unwrap();
     } else {
         writeln!(out, "int64_t atto_guest_main(void) {{\n    return {entry}();\n}}").unwrap();

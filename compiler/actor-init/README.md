@@ -1,5 +1,17 @@
 # Experimental integer actor initialization
 
+## Backend integration
+
+attoc-c now lowers typed integer startup to C11 with checked operations and a serial FIFO local to each guest invocation. The current limits are 16 actors and 128 total messages. The legacy reference Wasm command remains separate. All four existing Cargo tests passed locally. The native.atto example uses one ordinary actor, 1–32 integer fields, a single state assignment and integer mail. Spawns appear in pub fnc main. The conformance driver checks source order, two instances and 11 invalid programs.
+
+Run from the checkout root.
+
+```sh
+python3 compiler/actor-init/native.py c
+```
+
+## Initial experimental runner
+
 Generated C11 uses a separate struct per child, checked atto_rt operations and a serial schedule. Zero retires the counter and triggers reconstruction.
 
 From the repository root, run these commands with Node.js.
