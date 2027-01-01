@@ -1,0 +1,8 @@
+fnc *gen count(int n): Generator<int> {
+    for (let int i = 1; i <= n; i++) { yield i; }
+}
+pub fnc main(): int {
+    let mut int sum = 0;
+    for x in count(3) do sum = sum + x; done
+    return sum;
+}

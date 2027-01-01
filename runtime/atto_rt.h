@@ -21,6 +21,7 @@
 
 #define ATTO_PANIC_OVERFLOW 1
 #define ATTO_PANIC_DIV_ZERO 2
+#define ATTO_PANIC_HEAP 3
 #define ATTO_PANIC_STACK 6
 
 /* Live calls that can lead back to their caller, as in the guest Wasm. Each

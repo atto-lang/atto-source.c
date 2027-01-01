@@ -100,11 +100,47 @@ fn a_double_never_becomes_an_int() {
 #[test]
 fn unsupported_constructs_fail_closed() {
     for src in [
-        "define actor A as\n receive(ActorMail<int> mail): void { return; }\nend\npub fnc main(): int { val a = spawn A(); return 0; }",
+        "define actor A as\n receive(ActorMail<int> mail): void { return; }\nend\npub fnc one(): int { val a = spawn A(); return 1; }",
     ] {
-        let err = atto_c::compile_to_c(src).expect_err(src);
+        let err = atto_c::compile_library(src, "test/unit", "unit.atto.h").expect_err(src);
         assert_eq!(err.code, "E_C_UNSUPPORTED", "{src}: {err}");
     }
+}
+
+const COUNTER: &str = "define actor Counter as
+    let int total = 0;
+    receive(ActorMail<int> mail): void {
+        self.handle_state(critical-write |s| -> { s.total = s.total + mail.value; });
+        return;
+    }
+end
+";
+
+#[test]
+fn actors_add_one_header_and_a_memory_area_only_for_turns_that_need_it() {
+    let c = atto_c::compile_to_c(&format!("{COUNTER}pub fnc main(): int {{ val a = spawn Counter(); a.send(1); return 0; }}")).unwrap();
+    let includes: Vec<&str> = c.lines().filter(|l| l.starts_with("#include")).collect();
+    assert_eq!(includes, ["#include \"atto_rt.h\"", "#include \"atto_rt_actor.h\""]);
+    assert!(!c.contains("atto_turn_area"), "{c}");
+    let joins = COUNTER.replace("return;", "stdio.println(\"a\" + \"b\"); return;");
+    let c = atto_c::compile_to_c(&format!("{joins}pub fnc main(): int {{ val a = spawn Counter(); a.send(1); return 0; }}")).unwrap();
+    assert!(c.contains("static atto_slot atto_turn_area[ATTO_HEAP_BYTES / 8];"), "{c}");
+    // Only main joins strings: turns need no area.
+    let c = atto_c::compile_to_c(&format!("{COUNTER}pub fnc main(): int {{ val a = spawn Counter(); a.send(1); stdio.println(\"a\" + \"b\"); return 0; }}")).unwrap();
+    assert!(!c.contains("atto_turn_area"), "{c}");
+}
+
+#[test]
+fn an_actor_that_is_never_started_costs_nothing() {
+    let c = atto_c::compile_to_c(&format!("{COUNTER}pub fnc main(): int {{ return 0; }}")).unwrap();
+    assert!(!c.contains("atto_rt_actor.h") && !c.contains("Counter"), "{c}");
+}
+
+#[test]
+fn actor_fields_are_reached_only_through_handle_state() {
+    let direct = COUNTER.replace("self.handle_state(critical-write |s| -> { s.total = s.total + mail.value; });", "self.total = mail.value;");
+    let err = atto_c::compile_to_c(&format!("{direct}pub fnc main(): int {{ return 0; }}")).unwrap_err();
+    assert_eq!(err.code, "E_SEALED", "{err}");
 }
 
 #[test]

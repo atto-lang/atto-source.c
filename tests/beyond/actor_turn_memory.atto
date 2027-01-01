@@ -1,0 +1,23 @@
+// Each turn here joins about 200 KB of strings and there are 100 turns. Turns
+// free their memory when they end; the reference never frees any.
+// stdout: "main\n100\n"
+// status: "RESULT:0"
+// reference: "PANIC:3"
+define actor Joiner as
+    let int turns = 0;
+    receive(ActorMail<int> mail): void {
+        let mut string s = "0123456789abcdef";
+        for (let int i = 0; i < 12; i = i + 1) { s = s + s; }
+        if s.ends_with("0123456789abcdef") then
+            self.handle_state(critical-write |t| -> { t.turns = t.turns + 1; });
+        fi
+        if mail.value == 99 then stdio.println(self.handle_state(critical-read |t| -> t.turns)); fi
+        return;
+    }
+end
+pub fnc main(): int {
+    val a = spawn Joiner();
+    for (let int i = 0; i < 100; i = i + 1) { a.send(i); }
+    stdio.println("main");
+    return 0;
+}

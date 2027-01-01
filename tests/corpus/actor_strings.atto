@@ -1,0 +1,23 @@
+// Turns may join strings and use Option values, while main keeps its own.
+define actor Worker as
+    let int seen = 0;
+    fnc half(int n): Option<int> { if n > 10 then return None; fi return Some(n * 2); }
+    receive(ActorMail<int> mail): void {
+        let mut string line = "";
+        for (let int i = 0; i < mail.value; i = i + 1) { line = line + "*é"; }
+        self.handle_state(critical-write |s| -> { s.seen = s.seen + 1; });
+        stdio.println("[" + line + "]");
+        match self.half(mail.value) over
+            on Some(v) -> { stdio.println(v); }
+            on None -> { stdio.println("none"); }
+        end
+        return;
+    }
+end
+pub fnc main(): int {
+    val w = spawn Worker();
+    let mut string kept = "main";
+    for (let int i = 0; i < 4; i = i + 1) { w.send(i * 5); kept = kept + "."; }
+    stdio.println(kept);
+    return 0;
+}

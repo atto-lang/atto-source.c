@@ -1,0 +1,27 @@
+// A full queue runs turns in the middle of main. They join strings and make
+// Option values of their own, and main's must survive that.
+define actor Noise as
+    let int seen = 0;
+    fnc some(int n): Option<int> { return Some(n); }
+    receive(ActorMail<int> mail): void {
+        val s = "turn " + "turn " + "turn " + "turn";
+        match self.some(mail.value) over
+            on Some(v) -> { if s.ends_with("turn") && v == 1029 then stdio.println(s); fi }
+            on None -> { stdio.println("none"); }
+        end
+        return;
+    }
+end
+define class Pair as
+    pub let int n = 0;
+    pub let string name = "";
+end
+pub fnc main(): int {
+    val a = spawn Noise();
+    val kept = "main" + "'s own";
+    let mut Pair p = new Pair();
+    p.n = 77; p.name = kept + "!";
+    for (let int i = 0; i < 1030; i = i + 1) { a.send(i); }
+    stdio.println(kept); stdio.println(p); stdio.println(kept + "?");
+    return 0;
+}

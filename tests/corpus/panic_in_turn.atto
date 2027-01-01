@@ -1,0 +1,10 @@
+// A panic in a turn ends the program, after the messages before it.
+define actor Scale as
+    receive(ActorMail<int> mail): void { stdio.println(mail.value * 4611686018427387904); return; }
+end
+pub fnc main(): int {
+    val a = spawn Scale();
+    a.send(1); a.send(2); a.send(0);
+    stdio.println("sent");
+    return 0;
+}

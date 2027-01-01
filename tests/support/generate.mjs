@@ -7,7 +7,7 @@
 //
 // Dialects:
 //   full    everything attoc-c lowers, including doubles, strings, classes,
-//           enums, `Option`, `Result`, `match`, recursion, `throw` and `trap`
+//           enums, `Option`, `Result`, `match`, recursion, `throw`, `trap` and actors
 //   common  the subset oreslang-llvmc also accepts: no doubles, string values, classes,
 //           enums, `match`, `while`, `else if`, `let mut`, void functions, shadowing or `,`/`|` conditions. A
 //           `loop` comes first in its function, after its variables, and
@@ -44,6 +44,9 @@ export function generate(seed, dialect) {
   const funcs = []; // {name, params: [type], ret, cost}
   const classes = []; // {name, fields: [{name, type}], params: [type], cost, methods: like funcs}
   const enums = {}; // type name: [variant]
+  const actors = []; // {name, mail: type, cost}
+  let fields = null; // of the actor whose code this is
+  let refs = []; // started actors that this code can send to: {name, actor}
   let indent, vars, names, cost, mult, loopDepth, fn;
   let inMethod = false;
   let inClass = false; // also in a constructor
@@ -393,6 +396,11 @@ export function generate(seed, dialect) {
       const targets = visible('int', true).filter((v) => v.depth === 1);
       return emit(targets.length ? `${pick(targets).name} = ${expr('int', 3).s};` : 'if false { break; }');
     }
+    if (fields && chance(0.25)) return writeState();
+    if (refs.length && chance(0.3)) {
+      const to = pick(refs.filter((r) => r.actor.cost * mult + cost < BUDGET * 4));
+      if (to) { cost += to.actor.cost * mult; return emit(`${to.name}.send(${expr(to.actor.mail, 2).s});`); }
+    }
     if (classes.length && chance(0.15)) return declareObject();
     if (full && d > 0 && chance(0.12)) return match(d);
     const k = below(100);
@@ -419,14 +427,22 @@ export function generate(seed, dialect) {
   });
   const define = (f, params, size, self = null) => {
     fn = f; inMethod = inClass = self !== null; indent = self ? 1 : 0; names = 0; cost = 1; mult = 1; loopDepth = 0;
-    vars = self ? self.fields.map(ownField) : [];
+    vars = self ? self.fields.map(ownField) : fields ? stateReads() : [];
+    if (f.name === 'receive') {
+      vars.push({ name: 'mail.value', type: f.mail, writable: false, depth: 0 }, { name: 'mail.sequence', type: 'int', writable: false, depth: 0 });
+    }
     const sig = params.map((t) => {
       const name = fresh('p');
       vars.push({ name, type: t, writable: false, depth: 0 });
       return `${t} ${name}`;
     });
     if (f.recursive) sig.unshift('int depth');
-    block(`${self ? 'pub mtd' : f.name === 'main' ? 'pub fnc' : 'fnc'} ${f.name}(${sig.join(', ')}): ${f.ret}`, () => {
+    if (fields) { inClass = true; indent = 1; } // an actor admits no `throw` or `trap` either
+    const head = f.name === 'receive' ? `receive(ActorMail<${f.mail}> mail)`
+      : `${self ? 'pub mtd' : f.name === 'main' ? 'pub fnc' : 'fnc'} ${f.name.replace('self.', '')}(${sig.join(', ')})`;
+    block(`${head}: ${f.ret}`, () => {
+      refs = f.name === 'main' ? actors.map((actor, i) => ({ name: `a${i}`, actor })) : [];
+      for (const r of refs) emit(`val ${r.name} = spawn ${r.actor.name}();`);
       if (!full && chance(0.4)) {
         for (let i = below(3); i >= 0; i--) declare('int', literal().s, true);
         loop(2, true);
@@ -450,6 +466,46 @@ export function generate(seed, dialect) {
       if (f.ret !== 'void') giveBack();
     });
     f.cost = f.recursive ? cost * 8 : cost;
+  };
+  // Actor state is reached only through `handle_state`. These are used like
+  // variables. The second form also changes the state, so it shows the order in
+  // which operands are evaluated.
+  const stateReads = () => fields.flatMap(({ name, type }) => [
+    `self.handle_state(critical-read |s| -> s.${name})`,
+    `self.handle_state(critical-write |s| -> { s.${name} = ${type === 'int' ? `s.${name} + 1` : `!s.${name}`}; return s.${name}; })`,
+  ].map((text) => ({ name: text, type, writable: false, depth: 0 })));
+  const writeState = () => {
+    const f = pick(fields);
+    const value = fresh('w'); // a guard may not call anything, so work it out first
+    emit(`val ${value} = ${expr(f.type, 2).s};`);
+    vars.push({ name: value, type: f.type, writable: false, depth: indent });
+    const next = chance(0.5) ? value : f.type === 'int' ? `s.${f.name} - ${value}` : `s.${f.name} == ${value}`;
+    emit(`self.handle_state(critical-write |s| -> { s.${f.name} = ${next}; });`);
+  };
+  // An actor can use nothing else in the file, so hide it meanwhile.
+  const defineActor = () => {
+    const hidden = [funcs.splice(0), classes.splice(0), { ...enums }];
+    for (const t of Object.keys(enums)) delete enums[t];
+    const scalar = () => pick(['int', 'int', 'bool']);
+    const actor = { name: `A${actors.length}`, mail: scalar() };
+    fields = Array.from({ length: 1 + below(4) }, (_, i) => ({ name: `f${i}`, type: scalar() }));
+    lines.push(`define actor ${actor.name} as`);
+    for (const f of fields) lines.push(`    let ${f.type} ${f.name} = ${DEFAULTS[f.type]()};`);
+    for (let i = below(3); i > 0; i--) {
+      const params = Array.from({ length: below(3) }, anyType);
+      const m = { name: `self.m${i}`, params, ret: anyType(), recursive: chance(0.25) };
+      define(m, params, 1 + below(2));
+      funcs.push(m);
+    }
+    const receive = { name: 'receive', mail: actor.mail, ret: 'void' };
+    define(receive, [], 2 + below(4));
+    actor.cost = receive.cost;
+    lines.push('end', '');
+    fields = null;
+    funcs.splice(0, Infinity, ...hidden[0]);
+    classes.push(...hidden[1]);
+    Object.assign(enums, hidden[2]);
+    actors.push(actor);
   };
   const DEFAULTS = { int: () => literal().s, bool: () => pick(['true', 'false']), float: () => pick(DOUBLES), string: () => `"${pick(STRINGS)}"` };
   const initial = (t) => (enums[t] ? `${t}.${pick(enums[t])}` : DEFAULTS[t]());
@@ -503,6 +559,7 @@ export function generate(seed, dialect) {
     lines.push('');
     funcs.push(f);
   }
+  if (full && chance(0.4)) for (let i = below(2); i >= 0; i--) defineActor();
   define({ name: 'main', ret: 'int' }, [], 4 + below(8));
   return lines.join('\n') + '\n';
 }

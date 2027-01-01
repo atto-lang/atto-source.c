@@ -1,0 +1,42 @@
+// State lasts between messages and is separate for each actor. Messages are
+// handled after main returns, in the order sent.
+define actor Counter as
+    let int total = 10;
+    let bool odd = false;
+    let int lowest = -9223372036854775807 - 1;
+    fnc add(int n): int {
+        return self.handle_state(critical-write |s| -> { s.total = s.total + n; s.odd = !s.odd; return s.total; });
+    }
+    fnc describe(): void {
+        stdio.print(self.handle_state(critical-read |s| -> s.total));
+        stdio.print(" ");
+        stdio.println(self.handle_state(critical-read |s| -> s.odd));
+        return;
+    }
+    receive(ActorMail<int> mail): void {
+        stdio.print(mail.sequence); stdio.print(": ");
+        // Operands run left to right, so the first read sees the old total.
+        stdio.println(self.handle_state(critical-read |s| -> s.total) * 1000 + self.add(mail.value));
+        self.describe();
+        return;
+    }
+end
+define actor Flag as
+    let bool on = true;
+    receive(ActorMail<bool> mail): void {
+        val before = self.handle_state(critical-read |s| -> s.on);
+        self.handle_state(critical-write |s| -> { s.on = mail.value; });
+        stdio.print("flag "); stdio.print(before); stdio.print(" "); stdio.println(mail.value);
+        return;
+    }
+end
+fnc twice(ActorRef<Counter> to, int n): void { to.send(n); to.send(n + 1); return; }
+pub fnc main(): int {
+    val a = spawn Counter();
+    val b = spawn Counter();
+    val f = spawn Flag();
+    a.send(5); b.send(7); f.send(false); f.send(true);
+    twice(a, 100);
+    stdio.println("main is done");
+    return 42;
+}

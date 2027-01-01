@@ -1,0 +1,6 @@
+// A field's first value is worked out when the actor starts.
+define actor Broken as
+    let int n = 9223372036854775807 + 1;
+    receive(ActorMail<int> mail): void { stdio.println(mail.value); return; }
+end
+pub fnc main(): int { stdio.println("before"); val a = spawn Broken(); stdio.println("after"); return 0; }

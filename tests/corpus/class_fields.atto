@@ -24,7 +24,7 @@ pub fnc main(): int {
     p.n = -7; p.on = false; p.ratio = 1.0 / 0.0; p.name = p.name + "é";
     stdio.println(p);
     stdio.println(p.name.ends_with("é"));
-    set_n(mut p);
+    set_n(borrow! p);
     stdio.println(p.n);
     stdio.println(p.n + read(p));
     p = new Plain();
