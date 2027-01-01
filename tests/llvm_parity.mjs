@@ -17,8 +17,6 @@
 //     Wasm in tests/parity.mjs;
 //   - main's result is the exit status. Results outside 0..255 become status 1,
 //     so a corpus result of 1 or above 255 is an error here, not a pass.
-// Output printed before an overflow is drained by tests/support/llvm_trap_flush.c;
-// without it the reference loses queued lines at random.
 // Programs the reference rejects must be listed in tests/llvm_unsupported.json
 // with the expected diagnostic, and are reported as `unsupported`.
 import { existsSync, readdirSync, readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -98,8 +96,7 @@ try {
       const refExe = join(work, `${name}-llvm`);
       writeFileSync(ll, ir.stdout);
       must(clang, ['-Wno-override-module', '-O2', '-pthread', '-I', ref, ll,
-        join(ref, 'NativeStringRegion.c'), join(ref, 'NativeRecordRegion.c'),
-        join(root, 'tests', 'support', 'llvm_trap_flush.c'), '-o', refExe]);
+        join(ref, 'NativeStringRegion.c'), join(ref, 'NativeRecordRegion.c'), '-o', refExe]);
       const want = run(refExe, []);
 
       const c = join(work, `${name}.c`);
