@@ -1014,11 +1014,6 @@ fn emit_actors(p: &TProgram, graph: &Graph, functions: &[Emitted], started: &[bo
     while let Some(i) = pending.pop() {
         if !std::mem::replace(&mut turn[i as usize], true) {
             let f = &functions[i as usize];
-            // The queue hands out one message at a time and a full queue is
-            // emptied from `send`, which must not happen inside a turn.
-            if f.sends || !f.spawns.is_empty() {
-                return Err(unsupported("an actor that starts actors or sends messages"));
-            }
             uses.add(f.uses);
             pending.extend(f.calls.iter().map(|c| c.to));
         }
@@ -1035,7 +1030,7 @@ fn emit_actors(p: &TProgram, graph: &Graph, functions: &[Emitted], started: &[bo
     if fields > 0 {
         writeln!(out, "static int64_t atto_work[{fields}];").unwrap();
     }
-    out.push_str("static atto_mail atto_now;\nstatic int64_t atto_sequence;\n\n");
+    out.push_str("static atto_mail atto_now;\nstatic int64_t atto_sequence;\nstatic int32_t atto_in_turn;\n\n");
     out.push_str("static void atto_receive(void) {\n    switch (atto_actors[atto_now.to].type) {\n");
     for &a in &types {
         let Some(receive) = p.actors[a].receive else { continue };
@@ -1065,17 +1060,23 @@ fn emit_actors(p: &TProgram, graph: &Graph, functions: &[Emitted], started: &[bo
         out.push_str("    atto_area area = {atto_turn_area, 0};\n    atto_area_swap(&area);\n");
         writeln!(out, "    atto_heap_init({});", p.data.len()).unwrap();
     }
-    out.push_str("    const int32_t panic = atto_attempt(atto_receive);\n");
+    out.push_str("    const uint32_t waiting = atto_queue_len, started = atto_actor_count;\n");
+    out.push_str("    atto_in_turn = 1;\n    const int32_t panic = atto_attempt(atto_receive);\n    atto_in_turn = 0;\n");
     if uses.allocates {
         out.push_str("    /* State and mail hold only numbers, so nothing refers to the area now. */\n    atto_area_swap(&area);\n");
     }
-    out.push_str("    if (panic) {\n        atto_actor_failed(atto_now.to, panic);\n        return;\n    }\n");
+    // Only this turn has added to the queue and the table since it began, and no
+    // actor it started has run, so cutting both back undoes all of it.
+    out.push_str("    if (panic) {\n        atto_queue_len = waiting;\n        atto_actor_count = started;\n");
+    out.push_str("        atto_actor_failed(atto_now.to, panic);\n        return;\n    }\n");
     if fields > 0 {
         writeln!(out, "    for (int i = 0; i < {fields}; ++i) state[i] = atto_work[i];").unwrap();
     }
     out.push_str("}\n\n");
     out.push_str("static void atto_send(uint32_t to, int64_t value) {\n");
-    out.push_str("    if (atto_queue_len == ATTO_MAIL_CAPACITY) atto_turn();\n    atto_mail_put(to, value);\n}\n\n");
+    // Handling a message here would start a turn within a turn.
+    out.push_str("    if (atto_in_turn) {\n        if (atto_queue_len == ATTO_QUEUE_PLACES) atto_panic(ATTO_PANIC_MAIL);\n    } else {\n");
+    out.push_str("        while (atto_queue_len >= ATTO_MAIL_CAPACITY) atto_turn();\n    }\n    atto_mail_put(to, value);\n}\n\n");
     Ok(Some(Actors { text: out, turn_area: uses.allocates, mail }))
 }
 
@@ -1118,7 +1119,7 @@ fn emit_unit(p: &TProgram, library: Option<&Library>) -> R<String> {
     let mut reached = vec![library.is_some(); functions.len()];
     let mut pending = vec![p.main];
     // An actor type counts once something reachable starts it, and its receive
-    // once something reachable sends. Actors themselves do neither.
+    // once something reachable sends.
     let mut started = vec![false; p.actors.len()];
     let mut mail = false;
     loop {

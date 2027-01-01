@@ -1,0 +1,32 @@
+// A failed turn sends nothing and starts nothing, whatever it did before it
+// failed. What earlier turns sent stays, and is not sent again by a restart.
+define actor Child as
+    let int total = 0;
+    receive(ActorMail<int> mail): void {
+        self.handle_state(critical-write |s| -> { s.total = s.total + mail.value; });
+        stdio.print("child "); stdio.print(self.handle_state(critical-read |s| -> s.total));
+        stdio.print(" #"); stdio.println(mail.sequence);
+        if mail.value == 7 then stdio.println(mail.value * 9223372036854775807); fi
+        return;
+    }
+end
+define actor Parent as
+    let int sent = 0;
+    receive(ActorMail<int> mail): void {
+        val c = spawn Child();
+        c.send(mail.value);
+        val d = spawn Child();
+        d.send(mail.value + 1000);
+        self.handle_state(critical-write |s| -> { s.sent = s.sent + 2; });
+        c.send(mail.value * 4611686018427387904);
+        stdio.print("sent "); stdio.println(self.handle_state(critical-read |s| -> s.sent));
+        return;
+    }
+end
+pub fnc main(): int {
+    val p = spawn Parent();
+    p.send(1); p.send(2); p.send(0); p.send(3); p.send(7);
+    val q = spawn Parent();
+    q.send(0);
+    return 1;
+}

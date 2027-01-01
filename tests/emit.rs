@@ -142,6 +142,36 @@ fn a_turn_changes_the_state_only_when_it_succeeds() {
 }
 
 #[test]
+fn a_failed_turn_gives_back_what_it_sent_and_started() {
+    let c = atto_c::compile_to_c("define actor Child as
+  receive(ActorMail<int> mail): void { stdio.println(mail.value); return; }
+end
+define actor Parent as
+  receive(ActorMail<int> mail): void { val c = spawn Child(); c.send(mail.value); return; }
+end
+pub fnc main(): int { val p = spawn Parent(); p.send(1); return 0; }").unwrap();
+    let body = |name: &str| c.split(&format!("static void {name}")).nth(1).and_then(|t| t.split("\n}\n").next()).expect(&c);
+    let turn = body("atto_turn(void) {");
+    let at = |text: &str| turn.find(text).unwrap_or_else(|| panic!("{text} not in {turn}"));
+    assert!(at("waiting = atto_queue_len, started = atto_actor_count") < at("atto_attempt(atto_receive)"), "{turn}");
+    assert!(at("if (panic)") < at("atto_queue_len = waiting") && at("if (panic)") < at("atto_actor_count = started"), "{turn}");
+    // No turn starts inside a turn.
+    let send = body("atto_send(uint32_t to, int64_t value) {");
+    let (inside, outside) = send.split_once("} else {").expect(send);
+    assert!(inside.contains("if (atto_in_turn)") && !inside.contains("atto_turn()") && outside.contains("atto_turn()"), "{send}");
+}
+
+#[test]
+fn an_actor_that_only_an_actor_could_start_costs_nothing() {
+    let c = atto_c::compile_to_c(&format!("{COUNTER}define actor Parent as
+  receive(ActorMail<int> mail): void {{ val c = spawn Counter(); c.send(1); return; }}
+end
+pub fnc main(): int {{ val p = spawn Parent(); return 0; }}")).unwrap();
+    // `main` never sends, so Parent never runs and Counter never starts.
+    assert!(c.contains("atto_rt_actor.h") && !c.contains("Counter") && !c.contains("atto_turn"), "{c}");
+}
+
+#[test]
 fn an_actor_that_is_never_started_costs_nothing() {
     let c = atto_c::compile_to_c(&format!("{COUNTER}pub fnc main(): int {{ return 0; }}")).unwrap();
     assert!(!c.contains("atto_rt_actor.h") && !c.contains("Counter"), "{c}");

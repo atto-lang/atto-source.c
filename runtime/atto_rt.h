@@ -23,6 +23,8 @@
 #define ATTO_PANIC_DIV_ZERO 2
 #define ATTO_PANIC_HEAP 3
 #define ATTO_PANIC_STACK 6
+/* From 16 on: this runtime only, never the guest Wasm. */
+#define ATTO_PANIC_MAIL 16
 
 /* Live calls that can lead back to their caller, as in the guest Wasm. Each
  * level needs native stack for its frame: 8 MiB gives 8 KiB per level. */

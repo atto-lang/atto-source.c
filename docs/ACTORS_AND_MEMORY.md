@@ -9,7 +9,7 @@ How attoc-c runs actors, how their memory is freed, and how the parts still miss
 - If `main` fails, waiting messages are dropped (rule 6).
 - State is reached only through `handle_state`. The shared frontend checks that and lowers a guard to plain reads and writes. One message is handled at a time, so a guard needs no lock.
 
-**Full queue.** 1,024 messages can wait (`-DATTO_MAIL_CAPACITY=<n>`). A `send` to a full queue first handles the oldest message. Nothing is lost or refused. It is safe because only `main` can send today, so no turn is running at that moment. When actors can send, this must change: see below.
+**Full queue.** 1,024 messages can wait (`-DATTO_MAIL_CAPACITY=<n>`). When `main` sends to a full queue, the oldest messages are handled first. Nothing is lost or refused. An actor can't do that: see below.
 
 **Actor limit.** 1,024 actors (`-DATTO_MAX_ACTORS=<n>`). One more panics with code 3.
 
@@ -24,7 +24,7 @@ This is safe because nothing can point into the area afterwards:
 | Way out of a turn | Why it holds no pointer |
 | --- | --- |
 | Actor state | `int` and `bool` only. The emitter rejects any other type |
-| Messages | `int` and `bool` only, and actors can't send |
+| Messages | `int` and `bool` only |
 | The result of `receive` | `void` |
 | `main`'s values | A turn can't reach them, and `main` has its own area |
 
@@ -37,6 +37,7 @@ The area is emitted only when a turn can make strings or objects. Each turn has 
 A panic in a turn does not end the program. This follows [Restarting a failed actor](https://github.com/atto-lang/atto-spec/blob/main/spec/18-runtime-guarantees.md#restarting-a-failed-actor):
 
 - **State:** a turn works on a copy of the actor's fields. The copy is stored only when the turn succeeds, so a failed turn changes nothing, even in a `handle_state` block that had finished.
+- **Messages it sent and actors it started** are dropped.
 - **Mail:** the message that failed is not delivered again. Messages that were waiting stay in their order. The failed message keeps its sequence number, so the next message gets the next one.
 - **Memory:** the turn's area is emptied, as after a successful turn.
 - **Output** that the turn had printed stays.
@@ -55,6 +56,18 @@ A panic in `main`, or in a field's first value, still ends the program. Every fi
 - **`send` to an ended actor** is counted instead of failing as `TERMINATED`, because `send` has no result in the shared frontend yet.
 - **The exit status is still `main`'s**, even when an actor has ended. The specification leaves this open.
 
+## Built: actors that send and start actors
+
+An actor can start any actor of its file and send to it, and can pass the `ActorRef` to its own functions. It can't keep one in its state or in a message yet, because both hold only `int` and `bool`. So an actor can send only to actors that it started in the same turn.
+
+- **A turn's sends and starts count only if it succeeds**, as the [commit rule](https://github.com/atto-lang/atto-spec/blob/main/spec/18-runtime-guarantees.md#commit) asks. No other code runs during a turn, so they go straight into the queue and the table. A failed turn cuts both back to where they were.
+- **Order:** mail joins the one queue in the order the turns ran, and within a turn in the order it was sent.
+- **Room:** turns have 1,024 places in the queue that `main` cannot fill (`-DATTO_TURN_MAIL_CAPACITY=<n>`). A turn can't handle a message to make room, because that would start a turn within a turn. So when every place is taken, its `send` panics with code 16, and the turn fails as above.
+
+The specification wants that last case to give the sender a typed `FULL` result. `send` has no result in the shared frontend yet, so nothing could tell the sender. Failing the turn at least loses no message silently. The LLVM backend also stops on a full mailbox.
+
+The reference host follows the same rules. When it restarts an actor, it gives it the earlier messages again, so it must ignore what those send and hand back the actors they started.
+
 ## Planned: strings and objects in state and messages
 
 The shared frontend has to accept these first. Two rules then keep the table above true:
@@ -64,10 +77,9 @@ The shared frontend has to accept these first. Two rules then keep the table abo
 
 Copying costs time in proportion to the state that is still in use, not to what the turn made. It needs no reference counts, no garbage collector and no write barrier.
 
-## Planned: actors that send and start actors
+## Planned: a result for `send`
 
-- Mail sent in a turn is held back and joins the queue only if the turn succeeds.
-- A full queue can no longer be emptied from inside `send`, because that would start a turn within a turn. `send` must then return the typed `FULL` result the specification asks for.
+`send` should return `Result<Ack, SendError>`, with `FULL` for a full queue and `TERMINATED` for an actor that has ended. This starts in the shared frontend.
 
 ## Planned: memory in `main` and in long loops
 

@@ -1,0 +1,23 @@
+// A turn that sends more than can wait fails with code 16, and nothing of it is
+// sent. Every place that the queue has can be used: 2,048 in all.
+define actor Count as
+    let int n = 0;
+    receive(ActorMail<int> mail): void {
+        val n = self.handle_state(critical-write |s| -> { s.n = s.n + 1; return s.n; });
+        if n == 1 || n > 2045 then stdio.println(n); fi
+        return;
+    }
+end
+define actor Burst as
+    receive(ActorMail<int> mail): void {
+        val c = spawn Count();
+        for (let int i = 0; i < mail.value; i = i + 1) { c.send(i); }
+        stdio.print("sent "); stdio.println(mail.value);
+        return;
+    }
+end
+pub fnc main(): int {
+    val a = spawn Burst(); val b = spawn Burst();
+    a.send(2048); b.send(2048); a.send(2047);
+    return 0;
+}

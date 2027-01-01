@@ -1,0 +1,20 @@
+// A turn that starts too many actors fails with code 3, and gives back the ones
+// it started. So the same actor can then start as many as there is room for.
+define actor Child as
+    receive(ActorMail<int> mail): void { stdio.println(mail.value); return; }
+end
+define actor Parent as
+    receive(ActorMail<int> mail): void {
+        for (let int i = 0; i < mail.value; i = i + 1) {
+            val c = spawn Child();
+            if i == 1022 then c.send(i); fi
+        }
+        stdio.print("started "); stdio.println(mail.value);
+        return;
+    }
+end
+pub fnc main(): int {
+    val p = spawn Parent();
+    p.send(1024); p.send(1023);
+    return 0;
+}
