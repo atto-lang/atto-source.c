@@ -95,7 +95,6 @@ async function prepare() {
   if (rev !== pinned) throw new Error(`LLVM reference is ${rev}, but Cargo.toml pins ${pinned}; run scripts/build_llvm_reference.sh`);
   console.log(`# llvm: oreslang-llvmc at ${rev}; ${firstLine(await must(clang, ['--version']))}`);
   await must(clang, ['-O2', '-pthread', '-c', join(ref, 'NativeStringRegion.c'), '-o', join(work, 'region.o')]);
-  await must(clang, ['-O2', '-c', join(root, 'tests', 'support', 'llvm_trap_flush.c'), '-o', join(work, 'flush.o')]);
 }
 
 /// Test one program. Returns {kind: 'passed' | <kind of failure>, detail, panicked}.
@@ -129,7 +128,7 @@ async function check(source, id) {
       r = await run(join(ref, 'oreslang-llvmc'), [f('.atto')]);
       if (r.status !== 0) return { kind: 'LLVM reference rejected', detail: r.stderr.trim() };
       writeFileSync(f('.ll'), r.stdout);
-      r = await run(clang, ['-Wno-override-module', '-O2', '-pthread', f('.ll'), join(work, 'region.o'), join(work, 'flush.o'), '-o', f('.llvm')]);
+      r = await run(clang, ['-Wno-override-module', '-O2', '-pthread', f('.ll'), join(work, 'region.o'), '-o', f('.llvm')]);
       if (r.status !== 0) return { kind: 'LLVM link failed', detail: r.stderr.trim() };
       r = await run(f('.llvm'), [], limit);
       if (r.timedOut) return { kind: 'LLVM did not finish', detail: `stopped after ${limit} ms` };
