@@ -4,7 +4,8 @@
  * freestanding headers; I/O and process control live in atto_rt.c.
  *
  * Panic codes match the guest Wasm ABI (atto.browser.guest.v2):
- *   1 = integer overflow, 2 = division by zero.
+ *   1 = integer overflow, 2 = division by zero, 3 = string and object memory full,
+ *   6 = too many live recursive calls.
  *
  * Checked arithmetic has three forms with identical results:
  *   - ATTO_SOFT_I64 for freestanding targets without wide multiply/divide helpers;
@@ -20,6 +21,11 @@
 
 #define ATTO_PANIC_OVERFLOW 1
 #define ATTO_PANIC_DIV_ZERO 2
+#define ATTO_PANIC_STACK 6
+
+/* Live calls that can lead back to their caller, as in the guest Wasm. Each
+ * level needs native stack for its frame: 8 MiB gives 8 KiB per level. */
+#define ATTO_MAX_CALL_DEPTH 1024
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 #define ATTO_NORETURN _Noreturn

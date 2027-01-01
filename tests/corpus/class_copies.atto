@@ -1,0 +1,20 @@
+// Objects inside objects, and the two kinds of copy.
+define class Scores as pub let int n = 20; end
+define class Person as
+    pub let mut Scores scores = new Scores();
+    pub let int age = 1;
+end
+pub fnc main(): int {
+    let mut Person a = new Person();
+    a.scores.n = 10;
+    let mut Person b = copy! a;
+    let mut Person c = copy!! b;
+    c.scores.n = 22;
+    c.age = 3;
+    stdio.println(a.scores.n); stdio.println(b.scores.n); stdio.println(c.scores.n);
+    stdio.println(a.age); stdio.println(c.age);
+    b.scores = new Scores();
+    b.scores.n = 5;
+    stdio.println(a.scores.n); stdio.println(b.scores.n);
+    return 0;
+}

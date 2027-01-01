@@ -1,0 +1,11 @@
+// trap catches a thrown Error, never a panic.
+fnc grow(int n): int {
+    return n * 9223372036854775807;
+}
+
+pub fnc main(): int {
+    let Option<int> fine = trap grow(1);
+    stdio.println("once");
+    let Option<int> never = trap grow(2);
+    return 0;
+}

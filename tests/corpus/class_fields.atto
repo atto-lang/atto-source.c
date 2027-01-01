@@ -1,0 +1,43 @@
+// Classes: every field type, defaults, constructors, methods, printing.
+define class Plain as
+    pub let int n = 20;
+    pub let bool on = true;
+    pub let float ratio = 0.5;
+    pub let string name = "box";
+end
+define class Tagged as
+    pub let int n = 0;
+    pub let string tag = "";
+    constructor(int start, string tag) { stdio.println("new"); self.n = start; self.tag = tag + ":"; }
+    pub mtd total(int extra): int { return self.n + extra; }
+    pub mtd label(): string { return "<" + self.tag + ">"; }
+end
+define class Empty as
+    pub static fnc twice(int n): int { return n + n; }
+end
+fnc set_n(mut Plain p): void { p.n = 22; }
+fnc read(Plain p): int { return p.n; }
+fnc make(int n): Tagged { return new Tagged(n, "made"); }
+pub fnc main(): int {
+    let mut Plain p = new Plain();
+    stdio.println(p);
+    p.n = -7; p.on = false; p.ratio = 1.0 / 0.0; p.name = p.name + "é";
+    stdio.println(p);
+    stdio.println(p.name.ends_with("é"));
+    set_n(mut p);
+    stdio.println(p.n);
+    stdio.println(p.n + read(p));
+    p = new Plain();
+    stdio.print(p); stdio.println("");
+    // Arguments and receivers run left to right.
+    stdio.println(make(3).total(make(4).n));
+    stdio.println(make(5).label());
+    val t = new Tagged(6, "t");
+    stdio.println(t);
+    stdio.println(new Empty());
+    stdio.println(Empty.twice(21));
+    let mut int sum = 0;
+    for (let int i = 0; i < 100; i = i + 1) { val q = new Plain(); sum = sum + q.n; }
+    stdio.println(sum);
+    return 0;
+}

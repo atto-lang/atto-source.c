@@ -22,10 +22,85 @@ fn output_uses_only_the_runtime_header_and_checked_math() {
 }
 
 #[test]
+fn doubles_add_one_header_and_exact_constants() {
+    let c = atto_c::compile_to_c("pub fnc main(): int { stdio.println(0.1 + 1 / 2); return 0; }").unwrap();
+    let includes: Vec<&str> = c.lines().filter(|l| l.starts_with("#include")).collect();
+    assert_eq!(includes, ["#include \"atto_rt.h\"", "#include \"atto_rt_f64.h\""]);
+    assert!(c.contains("0x1.999999999999ap-4"), "literals are exact:\n{c}");
+    assert!(!c.contains("atto_div64"), "`/` is not whole-number division:\n{c}");
+    // No value is a double here, only the operands of the comparison.
+    let c = atto_c::compile_to_c("pub fnc main(): int { if (1.5 < 2.5) { return 1; } return 0; }").unwrap();
+    assert!(c.contains("atto_rt_f64.h"), "{c}");
+}
+
+#[test]
+fn strings_add_one_header_and_count_program_data() {
+    let c = atto_c::compile_to_c("pub fnc main(): int { let string s = \"abc\"; stdio.println(s + \"de\"); return 0; }").unwrap();
+    let includes: Vec<&str> = c.lines().filter(|l| l.starts_with("#include")).collect();
+    assert_eq!(includes, ["#include \"atto_rt.h\"", "#include \"atto_rt_str.h\""]);
+    assert!(c.contains("atto_heap_init(5);"), "{c}");
+    // Printing a literal needs no string values.
+    let c = atto_c::compile_to_c("pub fnc main(): int { stdio.println(\"abc\"); return 0; }").unwrap();
+    assert!(!c.contains("atto_rt_str.h") && !c.contains("atto_heap_init"), "{c}");
+}
+
+#[test]
+fn objects_add_one_header_and_only_reachable_functions() {
+    let class = "define class Box as pub let int n = 20; pub mtd unused(): int { return 1; } end\n";
+    let c = atto_c::compile_to_c(&format!("{class}pub fnc main(): int {{ val b = new Box(); return b.n; }}")).unwrap();
+    let includes: Vec<&str> = c.lines().filter(|l| l.starts_with("#include")).collect();
+    assert_eq!(includes, ["#include \"atto_rt.h\"", "#include \"atto_rt_obj.h\""]);
+    assert!(c.contains("atto_object(1)") && c.contains("atto_heap_init("), "{c}");
+    assert!(!c.contains("copy_shallow") && !c.contains("unused"), "{c}");
+    // A class that is never used costs nothing.
+    let c = atto_c::compile_to_c(&format!("{class}pub fnc main(): int {{ return 0; }}")).unwrap();
+    assert!(!c.contains("atto_rt_obj.h") && !c.contains("atto_heap_init"), "{c}");
+}
+
+#[test]
+fn plain_enums_need_no_header_and_options_take_memory_first() {
+    let c = atto_c::compile_to_c("define enum Color as\nRed\nGreen\nend\npub fnc main(): int { val c = Color.Green; return c == Color.Red ? 1 : 0; }").unwrap();
+    assert!(!c.contains("atto_rt_obj.h") && !c.contains("atto_heap_init"), "{c}");
+    let c = atto_c::compile_to_c("fnc n(): int { return 1; }\npub fnc main(): int { let Option<int> x = Some(n()); return 0; }").unwrap();
+    let main = &c[c.rfind("_main(void) {").unwrap() - 200..];
+    let (memory, payload) = (main.find("atto_object(2)").unwrap(), main.find("_n()").unwrap());
+    assert!(c.contains("atto_rt_obj.h") && memory < payload, "{c}");
+}
+
+#[test]
+fn only_functions_that_recurse_or_throw_pay_for_it() {
+    let c = atto_c::compile_to_c(
+        "fnc plain(int n): int { return n; }\n\
+         fnc down(int n): int { if n == 0 { return plain(0); } return down(n - 1); }\n\
+         fnc risky(int n): int { if n > 1 { throw Error(\"no\"); } return n; }\n\
+         pub fnc main(): int { let Option<int> o = trap risky(2); return down(3); }",
+    )
+    .unwrap();
+    let signature = |name: &str| c.lines().find(|l| l.contains(&format!("_{name}(")) && l.ends_with(';')).unwrap().to_string();
+    assert!(signature("plain").ends_with("_plain(int64_t v0);"), "{c}");
+    assert!(signature("down").ends_with("_down(uint32_t depth, int64_t v0);"), "{c}");
+    assert!(signature("risky").ends_with("_risky(atto_error *err, int64_t v0);"), "{c}");
+    // main traps the only error, so nothing can leave it.
+    assert!(signature("main").ends_with("_main(uint32_t depth);") && !c.contains("atto_uncaught"), "{c}");
+}
+
+#[test]
+fn a_recursive_library_export_keeps_its_signature() {
+    let unit = "pub fnc sum(int n): int { if n == 0 { return 0; } return n + sum(n - 1); }";
+    let c = atto_c::compile_library(unit, "core/sum", "sum.atto.h").unwrap();
+    assert!(c.contains("int64_t atto_core_sum_sum(int64_t v0) {\n    return atto_fn0_sum(0, v0);"), "{c}");
+}
+
+#[test]
+fn a_double_never_becomes_an_int() {
+    let err = atto_c::compile_to_c("pub fnc main(): int { val int n = 4 / 2; return n; }").unwrap_err();
+    assert_eq!(err.code, "E_TYPE", "{err}");
+}
+
+#[test]
 fn unsupported_constructs_fail_closed() {
     for src in [
-        "pub fnc main(): int { let x = 1.5; stdio.println(x); return 0; }",
-        "pub fnc main(): int { let s = \"abc\"; stdio.println(s); return 0; }",
+        "define actor A as\n receive(ActorMail<int> mail): void { return; }\nend\npub fnc main(): int { val a = spawn A(); return 0; }",
     ] {
         let err = atto_c::compile_to_c(src).expect_err(src);
         assert_eq!(err.code, "E_C_UNSUPPORTED", "{src}: {err}");
@@ -36,4 +111,33 @@ fn unsupported_constructs_fail_closed() {
 fn frontend_errors_pass_through_unchanged() {
     let err = atto_c::compile_to_c("pub fnc main(): int { return }").unwrap_err();
     assert_ne!(err.code, "E_C_UNSUPPORTED");
+}
+
+#[test]
+fn reserved_words_never_name_a_module() {
+    for name in ["class", "class.foo", "foo.class", "ifnot", "foo.unless"] {
+        let source = format!("define module {name} {{ pub fnc one(): int {{ return 1; }} }}\npub fnc main(): int {{ return 1; }}");
+        let err = atto_c::compile_to_c(&source).expect_err(name);
+        assert!(format!("{err:?}").contains("E_RESERVED"), "{name}: {err:?}");
+    }
+}
+
+#[test]
+fn sync_is_not_reserved_and_can_name_a_module() {
+    for name in ["sync", "foo.sync"] {
+        let source = format!("define module {name} {{ pub fnc one(): int {{ return 42; }} }}\npub fnc main(): int {{ return {name}.one(); }}");
+        atto_c::compile_to_c(&source).unwrap_or_else(|err| panic!("{name}: {err}"));
+    }
+}
+
+#[test]
+fn module_rules_come_from_the_shared_frontend() {
+    let module = "define module foo.bar { fnc hidden(): int { return 1; } pub fnc one(): int { return 1; } }\n";
+    for (main, code) in [
+        ("return foo.bar.hidden();", "E_PRIVATE"),
+        ("let foo = 1; return foo.bar.one() + foo;", "E_MODULE_PATH_AMBIGUOUS"),
+    ] {
+        let err = atto_c::compile_to_c(&format!("{module}pub fnc main(): int {{ {main} }}")).expect_err(main);
+        assert_eq!(err.code, code, "{main}: {err}");
+    }
 }

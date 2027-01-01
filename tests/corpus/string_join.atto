@@ -1,0 +1,19 @@
+// The string operations that oreslang-llvmc accepts too.
+fnc quote(string s): string { return "[" + s + "]"; }
+fnc pick(bool first, string a, string b): string {
+    if first { return a; }
+    return b;
+}
+pub fnc main(): int {
+    let string empty = "";
+    stdio.println(empty);
+    stdio.println(quote(empty + empty));
+    stdio.println(quote("héllo → 😀"));
+    let string name = "ab" + "cd";
+    stdio.println(name == "abcd");
+    stdio.println(name != "abcd");
+    stdio.println(name == "abc");
+    stdio.println(pick(true, name, "other") + pick(false, name, "other"));
+    stdio.println(quote(quote(name + name)));
+    return 0;
+}

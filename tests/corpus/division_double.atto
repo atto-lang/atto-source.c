@@ -1,0 +1,23 @@
+// `/` on two ints converts both to double and never panics.
+fnc id(int n): int { return n; }
+fnc say(int n): int { stdio.println(n); return n; }
+fnc ratio(int a, int b): float { return a / b; }
+pub fnc main(): int {
+    stdio.println(5 / 2);
+    stdio.println(-5 / 2);
+    stdio.println(4 / 2);
+    stdio.println(ratio(1, 3));
+    stdio.println(ratio(1, 0));
+    stdio.println(ratio(-1, 0));
+    stdio.println(ratio(0, 0));
+    stdio.println(ratio(0, -1));
+    stdio.println(ratio(-9223372036854775807 - 1, -1));
+    // Each operand rounds first, so the two sides are equal.
+    stdio.println(id(9007199254740993) / 1 == id(9007199254740992) / 1);
+    stdio.println(7 / 2 / 2);
+    stdio.println(1 + 1 / 2);
+    stdio.println(1 / 2.0);
+    stdio.println(id(1) > id(1) / 2);
+    stdio.println(say(6) / say(4));
+    return 0;
+}

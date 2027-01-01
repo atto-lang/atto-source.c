@@ -1,7 +1,7 @@
 //! atto-source.c: checked typed IR -> portable C11.
 //!
-//! M0 scope: closed scalar programs (`int`, `bool`, functions, `if`, loops,
-//! `stdio.print`/`println` of ints, bools and string literals). Every other
+//! Scope: closed programs (`int`, `bool`, `double`, `string`, classes, enums,
+//! `Option` and `Result`, functions, `if`, `match`, loops, `throw`, `trap`, `stdio.print`/`println` of those types and string literals). Every other
 //! construct is rejected with `E_C_UNSUPPORTED`; nothing is approximated.
 //!
 //! Emitted-C contract (see `docs/C_CONTRACT.md`):
@@ -9,17 +9,24 @@
 //! * every subexpression with an effect gets its own named temporary, so C's
 //!   unsequenced evaluation order never matters;
 //! * signed arithmetic only through the checked helpers in `atto_rt.h`;
+//! * `double` is IEEE binary64: one C operation per temporary, never fused;
 //! * output is a pure function of the source (no hash maps, clocks, randomness).
 
 mod select_arms_v1;
 
 use atto_compiler::ast::{BinOp, Type};
-use atto_compiler::check::{self, Builtin, Import, TExpr, TFunc, TProgram, TStmt, TE};
+use atto_compiler::check::{Import, PrintPiece, StrOp, TExpr, TFunc, TProgram, TStmt, TE};
 use atto_compiler::lexer::Tok;
-use atto_compiler::{lexer, parser, Diagnostic, Pos};
+use atto_compiler::{lexer, module_lower, Diagnostic, Pos};
+
+/// Parse and check one `.atto` source: the program the guest Wasm is made from.
+pub use atto_compiler::check_source;
 use std::fmt::Write;
 
 type R<T> = Result<T, Diagnostic>;
+
+/// How `module_lower` starts the name of a flattened module member.
+const MODULE_MEMBER: &str = "__atto_internal_module_";
 
 /// Version of the shared frontend this emitter was built against.
 pub const FRONTEND_VERSION: &str = atto_compiler::COMPILER_VERSION;
@@ -30,23 +37,8 @@ fn unsupported(what: impl std::fmt::Display) -> Diagnostic {
         // The typed IR carries no source spans yet.
         Pos { line: 1, col: 1 },
         "E_C_UNSUPPORTED",
-        format!("atto-source.c M0 does not lower {what}"),
+        format!("atto-source.c does not lower {what}"),
     )
-}
-
-/// Parse and check one `.atto` source with the shared frontend.
-pub fn check_source(source: &str) -> R<TProgram> {
-    if source.len() > atto_compiler::SOURCE_CAP {
-        return Err(Diagnostic::new(
-            Pos { line: 1, col: 1 },
-            "E_SOURCE_LIMIT",
-            format!("source exceeds {} UTF-8 bytes", atto_compiler::SOURCE_CAP),
-        ));
-    }
-    let toks = lexer::lex(source)?;
-    let mut p = parser::Parser::new(toks);
-    let program = p.parse_program()?;
-    check::check(&program)
 }
 
 /// Compile one `.atto` source to a C11 translation unit.
@@ -72,9 +64,14 @@ struct Library<'a> {
 
 /// Names of the unit's `pub fnc` declarations. The checked program does not
 /// keep visibility, so it is read from the tokens. Other public declarations
-/// are refused instead of being left out.
+/// are refused instead of being left out. A plain module is local to its file,
+/// so its members are not exports.
 fn public_functions(source: &str) -> R<Vec<String>> {
-    let toks = lexer::lex(source)?;
+    let lowered = module_lower::lower_with_manifest(lexer::lex(source)?)?;
+    if lowered.modules.iter().any(|m| m.inline_public) {
+        return Err(unsupported("a public module in a library unit"));
+    }
+    let toks = lowered.tokens;
     let mut depth = 0usize;
     let mut names: Vec<String> = Vec::new();
     for (i, t) in toks.iter().enumerate() {
@@ -85,6 +82,9 @@ fn public_functions(source: &str) -> R<Vec<String>> {
                 let next = |n: usize| toks.get(i + n).map(|t| &t.tok);
                 match (w.as_str(), next(1), next(2)) {
                     ("pub", Some(Tok::Ident(f)), Some(Tok::Ident(name))) if f == "fnc" => {
+                        if name.starts_with(MODULE_MEMBER) {
+                            continue;
+                        }
                         if names.contains(name) {
                             return Err(unsupported(format!("overloads of the library export {name}")));
                         }
@@ -136,9 +136,72 @@ pub fn compile_reference_wasm(source: &str) -> R<Vec<u8>> {
 fn cty(t: Type) -> R<&'static str> {
     match t {
         Type::Int => Ok("int64_t"),
-        Type::Bool => Ok("int32_t"),
+        // An enum value is the position of its variant.
+        Type::Bool | Type::Enum(_) => Ok("int32_t"),
+        Type::Float => Ok("double"),
+        Type::Str => Ok("atto_str"),
+        Type::Class(_) => Ok("atto_slot *"),
+        t if tagged(t) => Ok("atto_slot *"),
         Type::Void => Ok("void"),
         other => Err(unsupported(format!("values of type {other:?}"))),
+    }
+}
+
+/// `Option` and `Result` values: an object with the variant's tag in its first
+/// slot and the payload, if any, in its second. They never change once built.
+fn tagged(t: Type) -> bool {
+    matches!(t, Type::OptionInt | Type::ResultIntStr | Type::OptionResultIntStr)
+}
+const TAG: u32 = 0;
+const PAYLOAD: u32 = FIELD_BYTES;
+
+/// Initializer for a local or temporary; `atto_str` is a struct.
+fn zero(c: &str) -> &'static str {
+    if c == "atto_str" { "{NULL, 0}" } else { "0" }
+}
+
+/// Exact C11 hexadecimal constant, so no C compiler's decimal rounding matters.
+fn c_double(v: f64) -> R<String> {
+    if !v.is_finite() {
+        return Err(unsupported("a double literal that is not finite"));
+    }
+    let bits = v.to_bits();
+    let sign = if bits >> 63 == 1 { "-" } else { "" };
+    let fraction = bits & ((1 << 52) - 1);
+    let hex = match (bits >> 52) & 0x7ff {
+        0 if fraction == 0 => "0.0".to_string(),
+        0 => format!("0x0.{fraction:013x}p-1022"),
+        exponent => format!("0x1.{fraction:013x}p{}", exponent as i64 - 1023),
+    };
+    Ok(if sign.is_empty() { hex } else { format!("({sign}{hex})") })
+}
+
+/// Size of a field in the typed IR, whose field offsets are in bytes.
+const FIELD_BYTES: u32 = 8;
+
+/// The C lvalue for the field at `offset`, as a member of the slot union.
+fn field(obj: &str, offset: u32, t: Type) -> R<String> {
+    let member = match t {
+        Type::Int => "i",
+        Type::Bool | Type::Enum(_) => "b",
+        Type::Float => "d",
+        Type::Str => "s",
+        Type::Class(_) => "o",
+        t if tagged(t) => "o",
+        other => return Err(unsupported(format!("a field of type {other:?}"))),
+    };
+    if offset % FIELD_BYTES != 0 {
+        return Err(unsupported(format!("a field at byte {offset}")));
+    }
+    Ok(format!("{obj}[{}].{member}", offset / FIELD_BYTES))
+}
+
+fn print_function(t: Type) -> R<&'static str> {
+    match t {
+        Type::Int => Ok("atto_print_i64"),
+        Type::Bool => Ok("atto_print_bool"),
+        Type::Float => Ok("atto_print_f64"),
+        other => Err(unsupported(format!("printing {other:?}"))),
     }
 }
 
@@ -156,6 +219,78 @@ fn c_ident(name: &str) -> String {
     if s.is_empty() { "anon".into() } else { s }
 }
 
+/// Facts about the whole program that change how calls are emitted.
+#[derive(Default)]
+struct Graph {
+    /// reach[u][v]: a call in u can lead to v.
+    reach: Vec<Vec<bool>>,
+    /// Functions that count live recursive calls, or call one that does.
+    counts: Vec<bool>,
+    /// Functions a thrown Error can leave.
+    throws: Vec<bool>,
+}
+
+impl Graph {
+    fn new(bodies: &[Emitted]) -> Graph {
+        let n = bodies.len();
+        let called = |f: &Emitted| -> Vec<usize> { f.calls.iter().map(|c| c.to as usize).collect() };
+        let reach: Vec<Vec<bool>> = bodies
+            .iter()
+            .map(|f| {
+                let mut seen = vec![false; n];
+                let mut work = called(f);
+                while let Some(v) = work.pop() {
+                    if !std::mem::replace(&mut seen[v], true) {
+                        work.extend(called(&bodies[v]));
+                    }
+                }
+                seen
+            })
+            .collect();
+        let cyclic: Vec<bool> = (0..n).map(|u| reach[u][u]).collect();
+        let counts = (0..n).map(|u| (0..n).any(|v| reach[u][v] && cyclic[v])).collect();
+        let mut throws: Vec<bool> = bodies.iter().map(|f| f.throws).collect();
+        loop {
+            let more: Vec<usize> = (0..n)
+                .filter(|&u| !throws[u] && bodies[u].calls.iter().any(|c| !c.trapped && throws[c.to as usize]))
+                .collect();
+            if more.is_empty() {
+                return Graph { reach, counts, throws };
+            }
+            more.into_iter().for_each(|u| throws[u] = true);
+        }
+    }
+
+    /// Like the guest Wasm, count only calls that can lead back to the caller.
+    fn recursive(&self, from: usize, to: u32) -> bool {
+        self.reach.get(to as usize).is_some_and(|r| r[from])
+    }
+
+    fn counts(&self, i: u32) -> bool {
+        self.counts.get(i as usize) == Some(&true)
+    }
+
+    fn throws(&self, i: u32) -> bool {
+        self.throws.get(i as usize) == Some(&true)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct CallTo {
+    to: u32,
+    /// Inside a `trap`, which stops a thrown Error.
+    trapped: bool,
+}
+
+/// One emitted function.
+struct Emitted {
+    text: String,
+    uses: Uses,
+    calls: Vec<CallTo>,
+    /// Holds a `throw` of its own.
+    throws: bool,
+}
+
 fn fn_name(p: &TProgram, i: u32) -> R<String> {
     let f = p.funcs.get(i as usize).ok_or_else(|| unsupported("a call to an unknown function"))?;
     Ok(format!("atto_fn{i}_{}", c_ident(&f.name)))
@@ -163,12 +298,38 @@ fn fn_name(p: &TProgram, i: u32) -> R<String> {
 
 struct FnCx<'p> {
     p: &'p TProgram,
+    graph: &'p Graph,
+    /// Index of this function.
+    i: usize,
     body: String,
     temps: Vec<&'static str>,
     labels: usize,
     /// Open loops: (label id, whether a `continue` targets it).
     loops: Vec<(usize, bool)>,
     depth: usize,
+    uses: Uses,
+    calls: Vec<CallTo>,
+    throws: bool,
+    /// Open `trap`s: (label id, whether a throw jumps to it).
+    traps: Vec<(usize, bool)>,
+    /// Needs an error record of its own, for a `trap`.
+    catches: bool,
+}
+
+/// Value types that need their own runtime header.
+#[derive(Clone, Copy, Default)]
+struct Uses {
+    doubles: bool,
+    strings: bool,
+    objects: bool,
+}
+
+impl Uses {
+    fn note(&mut self, t: Type) {
+        self.doubles |= t == Type::Float;
+        self.strings |= t == Type::Str;
+        self.objects |= matches!(t, Type::Class(_)) || tagged(t);
+    }
 }
 
 impl<'p> FnCx<'p> {
@@ -199,19 +360,85 @@ impl<'p> FnCx<'p> {
         self.line(&format!("}}{tail}"));
     }
 
+    /// Leave for the enclosing `trap`, or this function, if `err` is set.
+    fn thrown(&mut self) -> R<()> {
+        let leave = match self.traps.last_mut() {
+            Some(trap) => {
+                trap.1 = true;
+                format!("goto atto_trap_{};", trap.0)
+            }
+            None => self.return_nothing()?,
+        };
+        self.line(&format!("if (err->thrown) {leave}"));
+        Ok(())
+    }
+
+    /// The caller does not look at the result of a function that threw.
+    fn return_nothing(&self) -> R<String> {
+        Ok(match cty(self.p.funcs[self.i].ret)? {
+            "void" => "return;".into(),
+            "atto_str" => "return (atto_str){NULL, 0};".into(),
+            _ => "return 0;".into(),
+        })
+    }
+
+    fn in_data(&self, offset: u32, len: u32) -> R<()> {
+        match offset.checked_add(len) {
+            Some(end) if end as usize <= self.p.data.len() => Ok(()),
+            _ => Err(unsupported("a string literal outside the module data")),
+        }
+    }
+
     /// Lower `e` and return a side-effect-free C operand (literal, local or
     /// temporary). Effects are emitted as statements, left to right.
     /// Void expressions return an empty string.
     fn atom(&mut self, e: &TE) -> R<String> {
+        self.uses.note(e.ty);
         Ok(match &e.e {
             TExpr::I64(n) if *n == i64::MIN => "INT64_MIN".into(),
             TExpr::I64(n) => format!("INT64_C({n})"),
+            TExpr::F64(v) => c_double(*v)?,
             TExpr::Bool(b) => (if *b { "1" } else { "0" }).into(),
+            TExpr::StrConst(offset, len) => {
+                self.in_data(*offset, *len)?;
+                format!("((atto_str){{atto_data + {offset}, {len}}})")
+            }
             TExpr::Local(i) => format!("v{i}"),
+            TExpr::Str(op, a, b) => {
+                let f = match op {
+                    StrOp::Eq => "atto_str_eq",
+                    StrOp::StartsWith => "atto_str_starts_with",
+                    StrOp::EndsWith => "atto_str_ends_with",
+                    StrOp::Contains => "atto_str_contains",
+                    StrOp::Trim => "atto_str_trim",
+                    StrOp::Concat => "atto_str_concat",
+                    StrOp::Cmp => "atto_str_cmp",
+                };
+                let mut args = self.atom(a)?;
+                if let Some(b) = b {
+                    args = format!("{args}, {}", self.atom(b)?);
+                }
+                let t = self.temp(e.ty)?;
+                self.line(&format!("{t} = {f}({args});"));
+                t
+            }
             TExpr::Neg(a) => {
                 let x = self.atom(a)?;
                 let t = self.temp(e.ty)?;
                 self.line(&format!("{t} = atto_neg64({x});"));
+                t
+            }
+            TExpr::FNeg(a) => {
+                let x = self.atom(a)?;
+                let t = self.temp(e.ty)?;
+                self.line(&format!("{t} = -{x};"));
+                t
+            }
+            // Rounds to nearest, like every double operation.
+            TExpr::IntToFloat(a) => {
+                let x = self.atom(a)?;
+                let t = self.temp(e.ty)?;
+                self.line(&format!("{t} = (double){x};"));
                 t
             }
             TExpr::Not(a) => {
@@ -225,13 +452,19 @@ impl<'p> FnCx<'p> {
                 let l = self.atom(a)?;
                 let r = self.atom(b)?;
                 let rhs = match op {
-                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div if operand != Type::Int => {
-                        return Err(unsupported(format!("arithmetic on {operand:?}")))
+                    // IEEE arithmetic never panics: 1 / 0 is infinity.
+                    BinOp::Add if operand == Type::Float => format!("({l} + {r})"),
+                    BinOp::Sub if operand == Type::Float => format!("({l} - {r})"),
+                    BinOp::Mul if operand == Type::Float => format!("({l} * {r})"),
+                    BinOp::Div if operand == Type::Float => format!("({l} / {r})"),
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::DivTrunc if operand != Type::Int => {
+                        return Err(unsupported(format!("'{}' on {operand:?}", op.symbol())))
                     }
+                    BinOp::Div => return Err(unsupported("'/' on anything but doubles")),
                     BinOp::Add => format!("atto_add64({l}, {r})"),
                     BinOp::Sub => format!("atto_sub64({l}, {r})"),
                     BinOp::Mul => format!("atto_mul64({l}, {r})"),
-                    BinOp::Div => format!("atto_div64({l}, {r})"),
+                    BinOp::DivTrunc => format!("atto_div64({l}, {r})"),
                     BinOp::Eq => format!("({l} == {r})"),
                     BinOp::Ne => format!("({l} != {r})"),
                     BinOp::Lt => format!("({l} < {r})"),
@@ -246,23 +479,11 @@ impl<'p> FnCx<'p> {
                 self.line(&format!("{t} = {rhs};"));
                 t
             }
-            TExpr::Builtin(Builtin::Xor, a, b) => {
+            TExpr::Xor(a, b) => {
                 let l = self.atom(a)?;
                 let r = self.atom(b)?;
                 let t = self.temp(e.ty)?;
                 self.line(&format!("{t} = ({l} ^ {r});"));
-                t
-            }
-            // And and Or skip the second argument once the first decides.
-            TExpr::Builtin(op @ (Builtin::And | Builtin::Or), a, b) => {
-                let l = self.atom(a)?;
-                let t = self.temp(e.ty)?;
-                self.line(&format!("{t} = {l};"));
-                let not = if *op == Builtin::Or { "!" } else { "" };
-                self.open(&format!("if ({not}{t})"));
-                let r = self.atom(b)?;
-                self.line(&format!("{t} = {r};"));
-                self.close("");
                 t
             }
             TExpr::Ternary(c, a, b) => {
@@ -279,26 +500,39 @@ impl<'p> FnCx<'p> {
                 t
             }
             TExpr::Call(i, args) => {
-                let mut vals = Vec::with_capacity(args.len());
+                let mut vals = Vec::with_capacity(args.len() + 2);
+                let recursive = self.graph.recursive(self.i, *i);
+                let throws = self.graph.throws(*i);
+                if self.graph.counts(*i) {
+                    vals.push(if recursive { "depth + 1" } else { "depth" }.to_string());
+                }
+                if throws {
+                    vals.push("err".into());
+                    self.catches |= !self.traps.is_empty();
+                }
                 for a in args {
                     vals.push(self.atom(a)?);
                 }
+                self.calls.push(CallTo { to: *i, trapped: !self.traps.is_empty() });
+                if recursive {
+                    self.line("if (depth >= ATTO_MAX_CALL_DEPTH) atto_panic(ATTO_PANIC_STACK);");
+                }
                 let call = format!("{}({})", fn_name(self.p, *i)?, vals.join(", "));
-                if e.ty == Type::Void {
+                let result = if e.ty == Type::Void {
                     self.line(&format!("{call};"));
                     String::new()
                 } else {
                     let t = self.temp(e.ty)?;
                     self.line(&format!("{t} = {call};"));
                     t
+                };
+                if throws {
+                    self.thrown()?;
                 }
+                result
             }
             TExpr::Print { value, newline } => {
-                let f = match value.ty {
-                    Type::Int => "atto_print_i64",
-                    Type::Bool => "atto_print_bool",
-                    other => return Err(unsupported(format!("printing {other:?}"))),
-                };
+                let f = print_function(value.ty)?;
                 let v = self.atom(value)?;
                 self.line(&format!("{f}({v});"));
                 if *newline {
@@ -307,11 +541,115 @@ impl<'p> FnCx<'p> {
                 String::new()
             }
             TExpr::PrintStr { offset, len, newline } => {
-                let end = offset.checked_add(*len).filter(|e| *e as usize <= self.p.data.len());
-                if end.is_none() {
-                    return Err(unsupported("a string literal outside the module data"));
-                }
+                self.in_data(*offset, *len)?;
                 self.line(&format!("atto_print_str(atto_data + {offset}, {len});"));
+                if *newline {
+                    self.line("atto_print_newline();");
+                }
+                String::new()
+            }
+            // `tmp` is a scratch local for the Wasm emitter only.
+            TExpr::PrintStrVal { value, newline, .. } => {
+                let v = self.atom(value)?;
+                // Name the operand: it is used twice.
+                let t = self.temp(Type::Str)?;
+                self.line(&format!("{t} = {v};"));
+                self.line(&format!("atto_print_str({t}.ptr, {t}.len);"));
+                if *newline {
+                    self.line("atto_print_newline();");
+                }
+                String::new()
+            }
+            TExpr::Alloc(bytes) if matches!(e.ty, Type::Class(_)) && bytes % FIELD_BYTES == 0 => {
+                let t = self.temp(e.ty)?;
+                self.line(&format!("{t} = atto_object({});", bytes / FIELD_BYTES));
+                t
+            }
+            // Read now: a later operand may assign the field.
+            TExpr::FieldGet { obj, offset } => {
+                let o = self.atom(obj)?;
+                let t = self.temp(e.ty)?;
+                self.line(&format!("{t} = {};", field(&o, *offset, e.ty)?));
+                t
+            }
+            TExpr::EnumVal(ordinal) => format!("{ordinal}"),
+            // `tmp` is a scratch local for the Wasm emitter only. Like the
+            // guest Wasm, take the memory before evaluating the payload.
+            TExpr::AdtNew { tag, payload, .. } if tagged(e.ty) => {
+                let t = self.temp(e.ty)?;
+                self.line(&format!("{t} = atto_object(2);"));
+                self.line(&format!("{} = {tag};", field(&t, TAG, Type::Bool)?));
+                if let Some(payload) = payload {
+                    let x = self.atom(payload)?;
+                    self.line(&format!("{} = {x};", field(&t, PAYLOAD, payload.ty)?));
+                }
+                t
+            }
+            // Some(value), or None when evaluating it threw. A panic is not
+            // caught. The `_tmp`s are scratch locals for the Wasm emitter only.
+            TExpr::Trap { value, .. } if tagged(e.ty) => {
+                let id = self.labels;
+                self.labels += 1;
+                self.traps.push((id, false));
+                let x = self.atom(value)?;
+                let caught = self.traps.pop().is_some_and(|trap| trap.1);
+                let t = self.temp(e.ty)?;
+                let tag = field(&t, TAG, Type::Bool)?;
+                let payload = format!("{} = {x};", field(&t, PAYLOAD, value.ty)?);
+                if caught {
+                    self.line(&format!("atto_trap_{id}: ;"));
+                }
+                self.line(&format!("{t} = atto_object(2);"));
+                if caught {
+                    self.line(&format!("{tag} = !err->thrown;"));
+                    self.line(&format!("if (!err->thrown) {payload}"));
+                    self.line("err->thrown = 0;");
+                } else {
+                    self.line(&format!("{tag} = 1;"));
+                    self.line(&payload);
+                }
+                t
+            }
+            TExpr::AdtIs { obj, tag } => {
+                let o = self.atom(obj)?;
+                let t = self.temp(e.ty)?;
+                self.line(&format!("{t} = ({} == {tag});", field(&o, TAG, Type::Bool)?));
+                t
+            }
+            TExpr::AdtPayload(obj) => {
+                let o = self.atom(obj)?;
+                let t = self.temp(e.ty)?;
+                self.line(&format!("{t} = {};", field(&o, PAYLOAD, e.ty)?));
+                t
+            }
+            // `value?`: on None or Err, return it from this function as it is.
+            TExpr::AdtPropagate { source, success_tag, .. } => {
+                self.uses.note(source.ty);
+                let o = self.atom(source)?;
+                self.line(&format!("if ({} != {success_tag}) return {o};", field(&o, TAG, Type::Bool)?));
+                let t = self.temp(e.ty)?;
+                self.line(&format!("{t} = {};", field(&o, PAYLOAD, e.ty)?));
+                t
+            }
+            // `tmp` is a scratch local for the Wasm emitter only.
+            TExpr::PrintObj { obj, pieces, newline, .. } => {
+                let o = self.atom(obj)?;
+                for piece in pieces {
+                    match piece {
+                        PrintPiece::Str(offset, len) => {
+                            self.in_data(*offset, *len)?;
+                            self.line(&format!("atto_print_str(atto_data + {offset}, {len});"));
+                        }
+                        PrintPiece::Field(offset, t) => {
+                            self.uses.note(*t);
+                            let f = field(&o, *offset, *t)?;
+                            self.line(&match t {
+                                Type::Str => format!("atto_print_str({f}.ptr, {f}.len);"),
+                                _ => format!("{}({f});", print_function(*t)?),
+                            });
+                        }
+                    }
+                }
                 if *newline {
                     self.line("atto_print_newline();");
                 }
@@ -330,13 +668,27 @@ impl<'p> FnCx<'p> {
 
     fn stmt(&mut self, s: &TStmt) -> R<()> {
         match s {
-            TStmt::Set(i, v) => {
+            TStmt::Set(i, v) | TStmt::InitializeField(i, v, _) => {
                 let x = self.atom(v)?;
                 self.line(&format!("v{i} = {x};"));
+            }
+            TStmt::FieldSet { obj, offset, ty, value } => {
+                self.uses.note(*ty);
+                let o = self.atom(obj)?;
+                let x = self.atom(value)?;
+                self.line(&format!("{} = {x};", field(&o, *offset, *ty)?));
             }
             TStmt::Expr(e) => {
                 // Operands are side-effect free; effects were emitted already.
                 self.atom(e)?;
+            }
+            TStmt::Throw(message) => {
+                self.throws = true;
+                let m = self.atom(message)?;
+                self.line(&format!("err->message = {m};"));
+                self.line("err->thrown = 1;");
+                let leave = self.return_nothing()?;
+                self.line(&leave);
             }
             TStmt::Return(Some(e)) => {
                 let x = self.atom(e)?;
@@ -408,14 +760,18 @@ impl<'p> FnCx<'p> {
     }
 }
 
-fn signature(p: &TProgram, i: usize) -> R<String> {
+fn signature(p: &TProgram, graph: &Graph, i: usize) -> R<String> {
     let f = &p.funcs[i];
-    let params = f
-        .params
-        .iter()
-        .enumerate()
-        .map(|(j, t)| Ok(format!("{} v{j}", cty(*t)?)))
-        .collect::<R<Vec<_>>>()?;
+    let mut params = Vec::new();
+    if graph.counts(i as u32) {
+        params.push("uint32_t depth".to_string());
+    }
+    if graph.throws(i as u32) {
+        params.push("atto_error *err".to_string());
+    }
+    for (j, t) in f.params.iter().enumerate() {
+        params.push(format!("{} v{j}", cty(*t)?));
+    }
     Ok(format!(
         "static {} {}({})",
         cty(f.ret)?,
@@ -424,8 +780,9 @@ fn signature(p: &TProgram, i: usize) -> R<String> {
     ))
 }
 
-fn function(p: &TProgram, i: usize, f: &TFunc, out: &mut String) -> R<()> {
-    let mut cx = FnCx { p, body: String::new(), temps: Vec::new(), labels: 0, loops: Vec::new(), depth: 1 };
+fn function(p: &TProgram, graph: &Graph, i: usize, f: &TFunc) -> R<Emitted> {
+    let mut out = String::new();
+    let mut cx = FnCx { p, graph, i, throws: false, traps: Vec::new(), catches: false, body: String::new(), temps: Vec::new(), labels: 0, loops: Vec::new(), depth: 1, uses: Uses::default(), calls: Vec::new() };
     cx.stmts(&f.body)?;
     if f.ret == Type::Void {
         cx.line("return;");
@@ -433,28 +790,35 @@ fn function(p: &TProgram, i: usize, f: &TFunc, out: &mut String) -> R<()> {
         // The checker proves every path returns; reaching here is a bug.
         cx.line("atto_unreachable();");
     }
-    writeln!(out, "{} {{", signature(p, i)?).unwrap();
+    writeln!(out, "{} {{", signature(p, graph, i)?).unwrap();
+    if cx.catches && !graph.throws(i as u32) {
+        out.push_str("    atto_error error = {{NULL, 0}, 0};\n    atto_error *err = &error;\n");
+    }
     for (j, t) in f.locals.iter().enumerate() {
-        writeln!(out, "    {} v{} = 0;", cty(*t)?, j + f.params.len()).unwrap();
+        let c = cty(*t)?;
+        writeln!(out, "    {c} v{} = {};", j + f.params.len(), zero(c)).unwrap();
     }
     for (j, c) in cx.temps.iter().enumerate() {
-        writeln!(out, "    {c} t{j} = 0;").unwrap();
+        writeln!(out, "    {c} t{j} = {};", zero(c)).unwrap();
     }
     out.push_str(&cx.body);
     out.push_str("}\n\n");
-    Ok(())
+    for t in f.params.iter().chain(&f.locals).chain([&f.ret]) {
+        cx.uses.note(*t);
+    }
+    Ok(Emitted { text: out, uses: cx.uses, calls: cx.calls, throws: cx.throws })
 }
 
-fn emit_library(p: &TProgram, library: &Library, mut out: String) -> R<String> {
+fn emit_library(p: &TProgram, graph: &Graph, functions: &[Emitted], library: &Library, mut out: String) -> R<String> {
     out.truncate(out.len() - 1);
     writeln!(out, "#include <stdbool.h>\n#include \"{}\"\n", library.header).unwrap();
     let bodies = || p.funcs.iter().enumerate().filter(|(i, _)| *i != p.main as usize);
     for (i, _) in bodies() {
-        writeln!(out, "{};", signature(p, i)?).unwrap();
+        writeln!(out, "{};", signature(p, graph, i)?).unwrap();
     }
     out.push('\n');
-    for (i, f) in bodies() {
-        function(p, i, f, &mut out)?;
+    for (i, _) in bodies() {
+        out.push_str(&functions[i].text);
     }
     for name in &library.exports {
         let (i, f) = bodies()
@@ -470,7 +834,8 @@ fn emit_library(p: &TProgram, library: &Library, mut out: String) -> R<String> {
         let params = f.params.iter().enumerate()
             .map(|(j, t)| Ok(format!("{} v{j}", external(*t)?)))
             .collect::<R<Vec<_>>>()?;
-        let args: Vec<String> = (0..params.len()).map(|j| format!("v{j}")).collect();
+        let depth = graph.counts(i as u32).then(|| "0".to_string());
+        let args: Vec<String> = depth.into_iter().chain((0..params.len()).map(|j| format!("v{j}"))).collect();
         writeln!(
             out,
             "{} atto_{}_{}({}) {{\n    return {}({}){};\n}}\n",
@@ -493,20 +858,14 @@ pub fn emit(p: &TProgram) -> R<String> {
 }
 
 fn emit_unit(p: &TProgram, library: Option<&Library>) -> R<String> {
-    if p.heap {
-        return Err(unsupported("classes or heap objects"));
-    }
     if !p.actors.is_empty() || !p.globals.is_empty() {
         return Err(unsupported("actors"));
     }
     if !p.generators.is_empty() {
         return Err(unsupported("generators"));
     }
-    if p.guest_eh {
-        return Err(unsupported("throw or trap expressions"));
-    }
     if let Some(bad) = p.imports.iter().find(|i| {
-        !matches!(i, Import::PrintI64 | Import::PrintBool | Import::PrintStr | Import::PrintNewline)
+        !matches!(i, Import::PrintI64 | Import::PrintF64 | Import::PrintBool | Import::PrintStr | Import::PrintNewline)
     }) {
         return Err(unsupported(format!("the host import {}", bad.name())));
     }
@@ -518,15 +877,54 @@ fn emit_unit(p: &TProgram, library: Option<&Library>) -> R<String> {
         return Err(unsupported("a main with parameters or a non-int result"));
     }
 
+    // How a call is emitted depends on the whole call graph, so go over every
+    // function once to find the calls and once more to emit them.
+    let all = |graph: &Graph| -> R<Vec<Emitted>> {
+        p.funcs.iter().enumerate().map(|(i, f)| function(p, graph, i, f)).collect()
+    };
+    let graph = Graph::new(&all(&Graph::default())?);
+    let functions = all(&graph)?;
+    // Every function is checked above, but a program contains only those it can
+    // reach: the frontend adds copy functions that are often unused, and C
+    // compilers warn about unused static functions.
+    let mut reached = vec![library.is_some(); functions.len()];
+    let mut pending = vec![p.main];
+    while let Some(i) = pending.pop() {
+        if !std::mem::replace(&mut reached[i as usize], true) {
+            pending.extend(functions[i as usize].calls.iter().map(|c| c.to));
+        }
+    }
+    let mut uses = Uses::default();
+    for (_, Emitted { uses: u, .. }) in functions.iter().enumerate().filter(|(i, _)| reached[*i]) {
+        uses.doubles |= u.doubles;
+        uses.strings |= u.strings;
+        uses.objects |= u.objects;
+    }
+
     let mut out = String::new();
     writeln!(
         out,
         "/* Generated by attoc-c {EMITTER_VERSION} (frontend atto-compiler-browser {FRONTEND_VERSION}). Do not edit. */"
     )
     .unwrap();
-    out.push_str("#include \"atto_rt.h\"\n\n");
+    out.push_str("#include \"atto_rt.h\"\n");
+    if uses.doubles {
+        out.push_str("#include \"atto_rt_f64.h\"\n");
+    }
+    if uses.strings {
+        out.push_str("#include \"atto_rt_str.h\"\n");
+    }
+    if uses.objects {
+        out.push_str("#include \"atto_rt_obj.h\"\n");
+    }
+    out.push('\n');
     if let Some(l) = library {
-        return emit_library(p, l, out);
+        // Joined strings and objects are never freed, so repeated calls would
+        // fill the area.
+        if uses.strings || uses.objects {
+            return Err(unsupported("string or class values in a library unit"));
+        }
+        return emit_library(p, &graph, &functions, l, out);
     }
     // At least one byte so the array is valid C even without literals.
     let data: Vec<String> = if p.data.is_empty() {
@@ -540,18 +938,32 @@ fn emit_unit(p: &TProgram, library: Option<&Library>) -> R<String> {
     }
     out.push_str("};\n\n");
 
-    for i in 0..p.funcs.len() {
-        writeln!(out, "{};", signature(p, i)?).unwrap();
+    for i in (0..p.funcs.len()).filter(|i| reached[*i]) {
+        writeln!(out, "{};", signature(p, &graph, i)?).unwrap();
     }
     out.push('\n');
-    for (i, f) in p.funcs.iter().enumerate() {
-        function(p, i, f, &mut out)?;
+    for (_, f) in functions.iter().enumerate().filter(|(i, _)| reached[*i]) {
+        out.push_str(&f.text);
     }
     let entry = fn_name(p, p.main)?;
-    if main.ret == Type::Void {
-        writeln!(out, "int64_t atto_guest_main(void) {{\n    {entry}();\n    return 0;\n}}").unwrap();
-    } else {
-        writeln!(out, "int64_t atto_guest_main(void) {{\n    return {entry}();\n}}").unwrap();
+    out.push_str("int64_t atto_guest_main(void) {\n");
+    if uses.strings || uses.objects {
+        writeln!(out, "    atto_heap_init({});", p.data.len()).unwrap();
     }
+    let throws = graph.throws(p.main);
+    let mut args = Vec::new();
+    if graph.counts(p.main) {
+        args.push("0");
+    }
+    if throws {
+        args.push("&error");
+        out.push_str("    atto_error error = {{NULL, 0}, 0};\n");
+    }
+    let (set, result) = if main.ret == Type::Void { ("", "0") } else { ("int64_t result = ", "result") };
+    writeln!(out, "    {set}{entry}({});", args.join(", ")).unwrap();
+    if throws {
+        out.push_str("    if (error.thrown) atto_uncaught(error.message);\n");
+    }
+    writeln!(out, "    return {result};\n}}").unwrap();
     Ok(out)
 }

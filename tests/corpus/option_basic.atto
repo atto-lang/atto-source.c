@@ -1,0 +1,18 @@
+// Option in the form oreslang-llvmc accepts too.
+fnc pick(int n): Option<int> {
+    if n == 0 { return None; }
+    return Some(n * 2);
+}
+
+fnc show(int n): void {
+    match pick(n) over
+        on Some(v) -> { stdio.println(v); }
+        on None -> { stdio.println("none"); }
+    end
+}
+
+pub fnc main(): int {
+    show(4);
+    show(0);
+    return 0;
+}

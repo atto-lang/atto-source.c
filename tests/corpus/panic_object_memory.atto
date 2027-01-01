@@ -1,0 +1,17 @@
+// Objects are never freed. Each object takes 24 of the 1,048,576 bytes and its
+// joined string 8, so the program must stop at the same allocation.
+define class Three as
+    pub let int a = 1;
+    pub let string s = "";
+    pub let bool b = true;
+    constructor(string t) { self.s = t + "c"; }
+end
+pub fnc main(): int {
+    let mut int n = 0;
+    loop {
+        val t = new Three("ab");
+        n = n + t.a;
+        if n > 32700 { stdio.print(n); stdio.println(t.s); }
+    }
+    return 0;
+}

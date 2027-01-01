@@ -1,5 +1,0 @@
-pub fnc main(): int {
-    let x = 1.5;
-    stdio.println(x);
-    return 0;
-}

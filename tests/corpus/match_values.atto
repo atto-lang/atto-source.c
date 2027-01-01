@@ -1,0 +1,26 @@
+// match on int and bool values, with bindings, guards and early exits.
+fnc name(int n): int {
+    match n over
+        on 1 -> { return 100; }
+        on 3 -> { return 300; }
+        on x when x > 5 -> { return x * 2; }
+        on _ -> { return 0; }
+    end
+}
+
+pub fnc main(): int {
+    stdio.println(name(1));
+    stdio.println(name(3));
+    stdio.println(name(9));
+    stdio.println(name(4));
+    let int total = 0;
+    for (let int i = 0; i < 10; i = i + 1) {
+        match i > 3 over
+            on true when i == 7 -> { break; }
+            on true -> { total = total + i; }
+            on false -> { continue; }
+        end
+        stdio.println(total);
+    }
+    return 0;
+}

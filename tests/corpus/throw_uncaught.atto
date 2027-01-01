@@ -1,0 +1,12 @@
+// An Error that main does not trap ends the program, after its output.
+fnc label(int n): string {
+    if n > 1 { throw Error("no label for " + "this"); }
+    return "one";
+}
+
+pub fnc main(): int {
+    stdio.println(label(1));
+    stdio.println(label(2));
+    stdio.println("not reached");
+    return 0;
+}

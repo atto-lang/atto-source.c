@@ -1,0 +1,29 @@
+// Only calls that can lead back to their caller count: 1,024 may be live, in
+// any mix of functions. The last line must panic.
+fnc down(int n): int {
+    if n == 0 { return 0; }
+    return down(n - 1) + 1;
+}
+
+fnc even(int n): bool {
+    if n == 0 { return true; }
+    return odd(n - 1);
+}
+
+fnc odd(int n): bool {
+    if n == 0 { return false; }
+    return even(n - 1);
+}
+
+fnc first(int n, int rest): int {
+    if n == 0 { return down(rest); }
+    return first(n - 1, rest);
+}
+
+pub fnc main(): int {
+    stdio.println(down(1024));
+    stdio.println(even(1023));
+    stdio.println(first(24, 1000));
+    stdio.println(first(25, 1000));
+    return 0;
+}

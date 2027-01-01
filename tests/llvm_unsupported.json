@@ -1,4 +1,18 @@
 {
   "bool_logic": "expected '{'",
-  "loops_control": "expected non-keyword identifier"
+  "class_copies": "expected val or final for native nested class field",
+  "class_fields": "native floating-point/decimal literal unsupported",
+  "division_double": "native floating-point/decimal literal unsupported",
+  "double_arith": "native floating-point/decimal literal unsupported",
+  "double_print": "native floating-point/decimal literal unsupported",
+  "enum_values": "native user-defined tagged enum requires ADT layout",
+  "match_values": "native scalar value match supports literal patterns",
+  "option_result": "expected int expression",
+  "panic_in_trap": "native trap operand unsupported",
+  "panic_object_memory": "expected 'int'",
+  "string_order": "ordered comparison requires int, got string",
+  "string_values": "scalar expression supports only get(index)",
+  "struct_values": "TYPE_ONLY_UNSUPPORTED_TYPE",
+  "throw_trap": "native exceptional-control boundary unsupported",
+  "throw_uncaught": "native exceptional-control boundary unsupported"
 }

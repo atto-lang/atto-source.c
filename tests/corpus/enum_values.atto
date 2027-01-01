@@ -1,0 +1,46 @@
+// Plain enums: locals, parameters, results, class fields, equality and match.
+define enum Color as
+    Red
+    Green
+    Blue
+end
+
+define class Car as
+    pub let Color color = Color.Blue;
+    pub let int doors = 4;
+    constructor(Color c) { self.color = c; }
+    pub mtd paint(): Color { return self.color; }
+end
+
+fnc next(Color c): Color {
+    match c over
+        on Color.Red -> { return Color.Green; }
+        on Color.Green -> { return Color.Blue; }
+        on _ -> { return Color.Red; }
+    end
+}
+
+fnc code(Color c): int {
+    return c == Color.Red ? 1 : c == Color.Green ? 2 : 3;
+}
+
+pub fnc main(): int {
+    let Color c = Color.Red;
+    for (let int i = 0; i < 6; i = i + 1) {
+        match c over
+            on Color.Red when i > 2 -> { stdio.println("red again"); }
+            on Color.Red -> { c = next(c); continue; }
+            on Color.Green -> { stdio.println("green"); }
+            on Color.Blue -> { stdio.println("blue"); }
+        end
+        c = next(c);
+        stdio.println(code(c));
+    }
+    let mut Car car = new Car(Color.Green);
+    stdio.println(code(car.color));
+    car.color = Color.Red;
+    val twin = copy! car;
+    stdio.println(twin.paint() == car.color);
+    stdio.println(twin.color != next(c));
+    return 0;
+}

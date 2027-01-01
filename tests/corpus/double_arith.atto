@@ -1,0 +1,32 @@
+// Double arithmetic, comparisons and control flow, including NaN and -0.0.
+fnc id(float x): float { return x; }
+fnc bigger(float a, float b): float { return a > b ? a : b; }
+fnc compare(float a, float b): void {
+    stdio.print(a == b); stdio.print(" ");
+    stdio.print(a != b); stdio.print(" ");
+    stdio.print(a < b); stdio.print(" ");
+    stdio.print(a <= b); stdio.print(" ");
+    stdio.print(a > b); stdio.print(" ");
+    stdio.println(a >= b);
+}
+pub fnc main(): int {
+    let float nan = id(0.0) / 0.0;
+    compare(1.5, 2.5);
+    compare(2.5, 2.5);
+    compare(0.0, -id(0.0));
+    compare(nan, nan);
+    compare(nan, 1.0);
+    stdio.println(-id(0.0));
+    stdio.println(0.1 + 0.2);
+    // Fused into one rounding, this would not be 0.0.
+    let float third = id(1.0) / 3.0;
+    let float square = third * third;
+    stdio.println(third * third - square);
+    stdio.println(id(1.1) * 1.1 - 1.2100000000000002);
+    stdio.println(bigger(1.0, 2.0) * 3 - 1);
+    let mut float total = 0.0;
+    for (let int i = 1; i < 11; i = i + 1) { total = total + 1 / i; }
+    stdio.println(total);
+    if (total > 2.9 && !(nan >= 0.0)) { stdio.println("ok"); }
+    return 0;
+}

@@ -17,6 +17,7 @@
 //                        with it too (LLVM_REF, LLVM_CLANG as in
 //                        tests/llvm_parity.mjs)
 //   JOBS                 programs tested at once (default: half the CPUs)
+//   RUN_TIMEOUT_MS       how long one generated program may run (default 20000)
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { availableParallelism, tmpdir } from 'node:os';
@@ -52,7 +53,15 @@ if (process.env.SANITIZE !== '0') {
   builds.push(['-O1 sanitized', ['-O1', '-fsanitize=undefined,address', '-fno-sanitize-recover=all']]);
 }
 
-function run(cmd, argv, timeout = 60000) {
+// How long a generated program may run. macOS scans every new executable on its
+// first launch, which can take longer than this on a busy machine.
+const limit = Number(process.env.RUN_TIMEOUT_MS ?? 20000);
+if (!Number.isSafeInteger(limit) || limit < 1) {
+  console.error('RUN_TIMEOUT_MS must be a whole number, at least 1');
+  process.exit(2);
+}
+
+function run(cmd, argv, timeout = Math.max(60000, limit)) {
   return new Promise((done, reject) => {
     const p = spawn(cmd, argv, {
       timeout, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'],
@@ -62,7 +71,7 @@ function run(cmd, argv, timeout = 60000) {
     p.stdout.setEncoding('utf8').on('data', (d) => { stdout += d; });
     p.stderr.setEncoding('utf8').on('data', (d) => { stderr += d; });
     p.on('error', reject);
-    p.on('close', (status, signal) => done({ status, signal, stdout, stderr }));
+    p.on('close', (status, signal) => done({ status, signal, stdout, stderr, timedOut: p.killed }));
   });
 }
 const firstLine = (s) => s.trim().split('\n')[0];
@@ -86,7 +95,6 @@ async function prepare() {
   if (rev !== pinned) throw new Error(`LLVM reference is ${rev}, but Cargo.toml pins ${pinned}; run scripts/build_llvm_reference.sh`);
   console.log(`# llvm: oreslang-llvmc at ${rev}; ${firstLine(await must(clang, ['--version']))}`);
   await must(clang, ['-O2', '-pthread', '-c', join(ref, 'NativeStringRegion.c'), '-o', join(work, 'region.o')]);
-  await must(clang, ['-O2', '-c', join(root, 'tests', 'support', 'llvm_trap_flush.c'), '-o', join(work, 'flush.o')]);
 }
 
 /// Test one program. Returns {kind: 'passed' | <kind of failure>, detail, panicked}.
@@ -99,7 +107,7 @@ async function check(source, id) {
     if (r.status !== 0) return { kind: 'attoc-c rejected', detail: r.stderr.trim() };
     r = await run(attoc, ['--emit=reference-wasm', f('.atto'), '-o', f('.wasm')]);
     if (r.status !== 0) return { kind: 'reference rejected', detail: r.stderr.trim() };
-    r = await run(process.execPath, [join(root, 'tests', 'support', 'run_reference.mjs'), f('.wasm')], 20000);
+    r = await run(process.execPath, [join(root, 'tests', 'support', 'run_reference.mjs'), f('.wasm')], limit);
     if (r.status !== 0) return { kind: 'reference did not finish', detail: `${r.signal ?? ''} ${r.stderr.trim()}` };
     const want = JSON.parse(r.stdout);
     const panicked = want.status.startsWith('PANIC:');
@@ -107,9 +115,10 @@ async function check(source, id) {
     for (const [i, [name, flags]] of builds.entries()) {
       r = await run(cc, [...strict, ...flags, '-I', join(root, 'runtime'), f('.c'), join(work, `rt${i}.o`), '-o', f(`.exe${i}`)]);
       if (r.status !== 0) return { kind: `cc failed (${name})`, detail: r.stderr.trim() };
-      r = await run(f(`.exe${i}`), [], 20000);
+      r = await run(f(`.exe${i}`), [], limit);
+      if (r.timedOut) return { kind: `C (${name}) did not finish`, detail: `stopped after ${limit} ms` };
       const last = r.stderr.trim().split('\n').pop();
-      const expectedExit = last.startsWith('RESULT:') ? 0 : last.startsWith('PANIC:') ? 101 : null;
+      const expectedExit = last.startsWith('RESULT:') ? 0 : last.startsWith('PANIC:') ? 101 : last === 'UNCAUGHT' ? 103 : null;
       const status = r.status === expectedExit && r.signal === null ? last : `status=${r.status} signal=${r.signal} ${r.stderr.trim()}`;
       if (r.stdout !== want.stdout || status !== want.status) {
         return { kind: `C (${name}) differs from Wasm`, detail: describe({ stdout: r.stdout, status }, want) };
@@ -119,9 +128,10 @@ async function check(source, id) {
       r = await run(join(ref, 'oreslang-llvmc'), [f('.atto')]);
       if (r.status !== 0) return { kind: 'LLVM reference rejected', detail: r.stderr.trim() };
       writeFileSync(f('.ll'), r.stdout);
-      r = await run(clang, ['-Wno-override-module', '-O2', '-pthread', f('.ll'), join(work, 'region.o'), join(work, 'flush.o'), '-o', f('.llvm')]);
+      r = await run(clang, ['-Wno-override-module', '-O2', '-pthread', f('.ll'), join(work, 'region.o'), '-o', f('.llvm')]);
       if (r.status !== 0) return { kind: 'LLVM link failed', detail: r.stderr.trim() };
-      r = await run(f('.llvm'), [], 20000);
+      r = await run(f('.llvm'), [], limit);
+      if (r.timedOut) return { kind: 'LLVM did not finish', detail: `stopped after ${limit} ms` };
       // Overflow there is a bare trap, and the generated main returns 0.
       const status = ['SIGILL', 'SIGTRAP'].includes(r.signal) ? 'PANIC' : `RESULT:${r.status ?? r.signal}`;
       if (r.stdout !== want.stdout || status !== (panicked ? 'PANIC' : want.status)) {

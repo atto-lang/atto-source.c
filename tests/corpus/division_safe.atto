@@ -1,8 +1,8 @@
-// Division by proven-safe literal divisors; truncates toward zero.
+// Whole-number division by proven-safe literal divisors; truncates toward zero.
 pub fnc main(): int {
-    let x = 17;
-    stdio.println(x / 3);
-    stdio.println((0 - x) / 4);
-    stdio.println(x / -5);
+    let int x = 17;
+    stdio.println(Integer.div_trunc(x, 3));
+    stdio.println(Integer.div_trunc(0 - x, 4));
+    stdio.println(Integer.div_trunc(x, -5));
     return 0;
 }

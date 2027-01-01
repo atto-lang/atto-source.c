@@ -17,8 +17,6 @@
 //     Wasm in tests/parity.mjs;
 //   - main's result is the exit status. Results outside 0..255 become status 1,
 //     so a corpus result of 1 or above 255 is an error here, not a pass.
-// Output printed before an overflow is drained by tests/support/llvm_trap_flush.c;
-// without it the reference loses queued lines at random.
 // Programs the reference rejects must be listed in tests/llvm_unsupported.json
 // with the expected diagnostic, and are reported as `unsupported`.
 import { existsSync, readdirSync, readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -62,19 +60,25 @@ console.log(`# reference: oreslang-llvmc at atto-source.llvm ${built}`);
 console.log(`# clang: ${must(clang, ['--version']).stdout.split('\n')[0]}`);
 console.log(`# cc: ${cc} (${must(cc, ['--version']).stdout.split('\n')[0]})`);
 
+// Programs that reach a limit the two backends set differently.
+const DIFFERENT_LIMITS = {
+  panic_option_memory: 'it allows 65,535 Option values and then exits with 1, without a panic',
+  panic_recursion: 'it has no recursion limit',
+  panic_string_memory: 'its string memory is larger than 1 MiB',
+};
 const TRAPS = new Set(['SIGILL', 'SIGTRAP']);
 const count = { passed: 0, failed: 0, unsupported: 0 };
 const report = (kind, text) => { count[kind]++; console.log(`${kind} ${text}`); };
 const work = mkdtempSync(join(tmpdir(), 'atto-llvm-parity-'));
 try {
-  // tests/llvm_only holds programs the guest Wasm reference gets wrong.
-  const programs = new Map(['corpus', 'llvm_only'].flatMap((dir) => readdirSync(join(root, 'tests', dir))
-    .filter((f) => f.endsWith('.atto')).map((f) => [basename(f, '.atto'), join(root, 'tests', dir, f)])));
+  const programs = new Map(readdirSync(join(root, 'tests', 'corpus'))
+    .filter((f) => f.endsWith('.atto')).map((f) => [basename(f, '.atto'), join(root, 'tests', 'corpus', f)]));
   const names = [...programs.keys()].sort();
   for (const name of Object.keys(unsupported)) {
     if (!names.includes(name)) report('failed', `${name}: listed as unsupported but not in the corpus`);
   }
   for (const name of names) {
+    if (DIFFERENT_LIMITS[name]) { report('unsupported', `${name}: not compared, ${DIFFERENT_LIMITS[name]}`); continue; }
     try {
       const src = programs.get(name);
       const ir = run(llvmc, [src]);
@@ -91,16 +95,16 @@ try {
       const ll = join(work, `${name}.ll`);
       const refExe = join(work, `${name}-llvm`);
       writeFileSync(ll, ir.stdout);
-      must(clang, ['-Wno-override-module', '-O2', '-pthread', '-I', ref, ll, join(ref, 'NativeStringRegion.c'),
-        join(root, 'tests', 'support', 'llvm_trap_flush.c'), '-o', refExe]);
-      const want = run(refExe, [], 10000);
+      must(clang, ['-Wno-override-module', '-O2', '-pthread', '-I', ref, ll,
+        join(ref, 'NativeStringRegion.c'), join(ref, 'NativeRecordRegion.c'), '-o', refExe]);
+      const want = run(refExe, []);
 
       const c = join(work, `${name}.c`);
       must(attoc, [src, '-o', c]);
       for (const opt of opts) {
         const exe = join(work, `${name}-c${opt}`);
         must(cc, ['-std=c11', opt, '-I', join(root, 'runtime'), c, join(root, 'runtime', 'atto_rt.c'), '-o', exe]);
-        const got = run(exe, [], 10000);
+        const got = run(exe, []);
         const last = got.stderr.trim().split('\n').pop();
         const result = got.status === 0 ? /^RESULT:(-?\d+)$/.exec(last)?.[1] : undefined;
         const panicked = got.status === 101 && /^PANIC:\d+$/.test(last);

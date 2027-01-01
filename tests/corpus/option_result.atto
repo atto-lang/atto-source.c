@@ -1,0 +1,66 @@
+// Option and Result: building, matching, guards, `?`, and evaluation order.
+fnc noisy(int n): int {
+    stdio.println(n);
+    return n;
+}
+
+fnc half(int n): Option<int> {
+    if n > 10 { return None; }
+    return Some(Integer.div_trunc(n, 2));
+}
+
+fnc sum(int a, int b): Option<int> {
+    let int x = half(noisy(a))?;
+    return Some(x + half(noisy(b))?);
+}
+
+fnc show(Option<int> o): void {
+    match o over
+        on Some(n) when n > 5 -> { stdio.println("big"); }
+        on Some(n) -> { stdio.println(n); }
+        on None -> { stdio.println("none"); }
+    end
+}
+
+fnc check(int n): Result<int,string> {
+    if n < 0 { return Err("negative" + "!"); }
+    return Ok(n * 10);
+}
+
+fnc twice(int n): Result<int,string> {
+    return Ok(check(check(n)? - 50)? + 1);
+}
+
+fnc report(Result<int,string> r): void {
+    match r over
+        on Ok(v) -> { stdio.println(v); }
+        on Err(m) -> { stdio.println(m); }
+    end
+}
+
+pub fnc main(): int {
+    show(sum(4, 6));
+    show(sum(20, 6));
+    show(sum(4, 20));
+    show(sum(10, 10));
+    show(None);
+    show(Some(noisy(1) + noisy(2)));
+    report(twice(7));
+    report(twice(3));
+    report(twice(-1));
+    let Option<Result<int,string>> nested = Some(Err("inner"));
+    match nested over
+        on None -> { stdio.println("nothing"); }
+        on Some(r) -> { report(r); }
+    end
+    nested = Some(Ok(noisy(8)));
+    match nested over
+        on Some(r) -> { report(r); }
+        on None -> { stdio.println("nothing"); }
+    end
+    nested = None;
+    match nested over
+        on Some(_) -> { return 1; }
+        on None -> { return 0; }
+    end
+}

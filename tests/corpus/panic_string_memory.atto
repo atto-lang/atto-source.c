@@ -1,0 +1,6 @@
+// Joined strings are never freed. The area is 1 MiB, so this fills it.
+pub fnc main(): int {
+    let mut string s = "0123456789abcdef";
+    for (let int i = 0; i < 20; i = i + 1) { stdio.println(i); s = s + s; }
+    return 0;
+}

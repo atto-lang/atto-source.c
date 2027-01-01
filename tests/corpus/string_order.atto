@@ -1,0 +1,26 @@
+// Ordering follows Java's compareTo, which compares UTF-16 units: an emoji
+// (above U+FFFF) sorts below U+E000..U+FFFF, unlike in byte order.
+fnc order(string a, string b): void {
+    stdio.print(a < b); stdio.print(" ");
+    stdio.print(a <= b); stdio.print(" ");
+    stdio.print(a > b); stdio.print(" ");
+    stdio.println(a >= b);
+}
+pub fnc main(): int {
+    order("a", "b");
+    order("b", "a");
+    order("a", "a");
+    order("", "a");
+    order("ab", "abc");
+    order("abc", "ab");
+    order("Z", "a");
+    order("z", "é");
+    order("！", "😀");
+    order("😀", "！");
+    order("x！", "x😀");
+    order("퟿", "😀");
+    order("😀", "😁");
+    order("！", "？");
+    order("é", "è");
+    return 0;
+}

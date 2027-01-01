@@ -1,0 +1,37 @@
+// String values: variables, parameters, results, joining and searching.
+fnc id(string s): string { return s; }
+fnc quote(string s): string { return "[" + s + "]"; }
+fnc say(string s): string { stdio.println(s); return s; }
+fnc has(string s, string t): void {
+    stdio.print(s == t); stdio.print(" ");
+    stdio.print(s != t); stdio.print(" ");
+    stdio.print(s.starts_with(t)); stdio.print(" ");
+    stdio.print(s.ends_with(t)); stdio.print(" ");
+    stdio.println(s.contains_literal(t));
+}
+pub fnc main(): int {
+    let string empty = "";
+    stdio.println(empty);
+    stdio.println(quote(empty + empty));
+    stdio.println(quote("héllo → 😀"));
+    has("banana", "ban");
+    has("banana", "ana");
+    has("banana", "nan");
+    has("banana", "banana");
+    has("banana", "bananas");
+    has("banana", "");
+    has("", "");
+    has("", "x");
+    has("aab", "ab");
+    stdio.println(quote("  \t a b \n ".trim()));
+    stdio.println(quote("   ".trim()));
+    stdio.println(quote("é ".trim()));
+    // A view into a joined string, joined again.
+    stdio.println(quote((" x" + "y ").trim() + "z"));
+    // Left to right, and only the chosen side of a ternary.
+    stdio.println(say("a") + say("b") + say("c"));
+    stdio.println(id("q") == "q" ? say("yes") : say("no"));
+    let mut string line = "";
+    for (let int i = 0; i < 5; i = i + 1) { line = line + "ab"; stdio.println(line); }
+    return 0;
+}

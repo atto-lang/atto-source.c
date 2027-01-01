@@ -1,0 +1,14 @@
+// Every Some takes 16 bytes before its payload is evaluated, so the last
+// payload must not print.
+fnc noisy(int n): int {
+    if n > 65530 { stdio.println(n); }
+    return n;
+}
+
+pub fnc main(): int {
+    let Option<int> last = None;
+    for (let int i = 0; i < 100000; i = i + 1) {
+        last = Some(noisy(i));
+    }
+    return 0;
+}

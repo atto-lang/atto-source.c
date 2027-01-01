@@ -1,0 +1,22 @@
+// Doubles print like Java's Double.toString.
+fnc scale(float start, float by, int times): void {
+    let mut float x = start;
+    for (let int i = 0; i < times; i = i + 1) { stdio.println(x); x = x * by; }
+}
+pub fnc main(): int {
+    stdio.println(1.0);
+    stdio.println(100.0);
+    stdio.println(0.001);
+    stdio.println(0.00099);
+    stdio.println(9999999.0);
+    stdio.println(10000000.0);
+    stdio.println(1234567.875);
+    stdio.println(123456789012.5);
+    stdio.print(0.5);
+    stdio.println(" half");
+    // Up to infinity, then down through the subnormals to zero.
+    scale(1.0, 1048576.0, 53);
+    scale(1.0, 0.00000095367431640625, 56);
+    scale(3.0, 0.1, 30);
+    return 0;
+}

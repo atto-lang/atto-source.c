@@ -17,6 +17,7 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { javaDouble } from './support/java_double.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const attoc = process.env.ATTOC_C || join(root, 'target', 'debug', 'attoc-c');
@@ -41,12 +42,14 @@ console.log(`# node: ${process.version}; flags: ${opts.join(' ')}${sanitize ? ' 
 async function reference(wasmBytes) {
   let out = '';
   let instance;
-  const dec = new TextDecoder();
+  const dec = new TextDecoder('utf-8', { ignoreBOM: true });
   const imports = {
     atto: {
       print_i64: (n) => { out += n.toString(); },
+      print_f64: (v) => { out += javaDouble(v); },
       print_bool: (b) => { out += b ? 'true' : 'false'; },
       print_str: (off, len) => {
+        if (len === 0) return; // with only empty literals, no memory is exported
         out += dec.decode(new Uint8Array(instance.exports.memory.buffer, off, len));
       },
       print_newline: () => { out += '\n'; },
@@ -65,9 +68,10 @@ async function reference(wasmBytes) {
     const result = instance.exports.main();
     return { stdout: out, status: `RESULT:${BigInt(result)}` };
   } catch (e) {
+    if (e instanceof WebAssembly.Exception) return { stdout: out, status: 'UNCAUGHT' };
     const code = instance.exports.panic_code?.value;
     if (!(e instanceof WebAssembly.RuntimeError) || code === undefined) throw e;
-    // Unbounded recursion has no panic code on either side; never compare it.
+    // A trap without a panic code has nothing to compare.
     return { stdout: out, status: code === 0 ? `TRAP:${e.message}` : `PANIC:${code}` };
   }
 }
@@ -77,6 +81,7 @@ function nativeStatus(r) {
   const last = lines[lines.length - 1] || '';
   if (r.status === 0 && last.startsWith('RESULT:')) return last;
   if (r.status === 101 && last.startsWith('PANIC:')) return last;
+  if (r.status === 103 && last === 'UNCAUGHT') return last;
   return `UNEXPECTED(status=${r.status} signal=${r.signal}): ${r.stderr.trim()}`;
 }
 
@@ -121,7 +126,7 @@ try {
     }
   }
 
-  // Negative cases: constructs outside M0 must fail closed, never emit C.
+  // Negative cases: unsupported constructs must fail closed, never emit C.
   const unsupported = join(root, 'tests', 'unsupported');
   for (const file of readdirSync(unsupported).filter((f) => f.endsWith('.atto')).sort()) {
     const name = basename(file, '.atto');

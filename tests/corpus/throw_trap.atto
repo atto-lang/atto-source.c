@@ -1,0 +1,62 @@
+// throw leaves every function up to the nearest trap. What ran before it
+// stays, what came after it does not run.
+fnc risky(int n): int {
+    stdio.println(n);
+    if n > 2 { throw Error("too big: " + "no"); }
+    return n * 2;
+}
+
+fnc middle(int n): string {
+    let int got = risky(n);
+    stdio.println("middle");
+    return got > 2 ? "large" : "small";
+}
+
+fnc length(int n): int {
+    return middle(n) == "large" ? 5 : 1;
+}
+
+fnc deep(int n): int {
+    if n == 0 { throw Error("bottom"); }
+    return deep(n - 1);
+}
+
+fnc parse(int n): Result<int,string> {
+    if n == 0 { throw Error("zero"); }
+    if n == 1 { return Err("one"); }
+    return Ok(n);
+}
+
+fnc next(int n): Result<int,string> {
+    return Ok(parse(n)? + 1);
+}
+
+fnc or_minus(Option<int> o): int {
+    match o over
+        on Some(v) -> { return v; }
+        on None -> { return -1; }
+    end
+}
+
+pub fnc main(): int {
+    stdio.println(or_minus(trap length(2)));
+    stdio.println(or_minus(trap length(3)));
+    stdio.println(or_minus(trap (risky(1) + risky(4) + risky(2))));
+    stdio.println(or_minus(trap (or_minus(trap risky(5)) + risky(1))));
+    for (let int i = 0; i < 20; i = i + 1) {
+        // Unwinding gives back the recursion levels it leaves.
+        if or_minus(trap deep(1000)) != -1 { return 1; }
+    }
+    for (let int i = 0; i < 3; i = i + 1) {
+        match trap next(i) over
+            on None -> { stdio.println("threw"); }
+            on Some(r) -> {
+                match r over
+                    on Ok(n) -> { stdio.println(n); }
+                    on Err(m) -> { stdio.println(m); }
+                end
+            }
+        end
+    }
+    return 0;
+}
