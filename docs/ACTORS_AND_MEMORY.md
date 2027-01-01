@@ -40,7 +40,7 @@ A panic in a turn does not end the program. This follows [Restarting a failed ac
 - **Mail:** the message that failed is not delivered again. Messages that were waiting stay in their order. The failed message keeps its sequence number, so the next message gets the next one.
 - **Memory:** the turn's area is emptied, as after a successful turn.
 - **Output** that the turn had printed stays.
-- **Limit:** an actor restarts at most 3 times in 10 seconds (`-DATTO_MAX_RESTARTS=<n>`, `-DATTO_RESTART_WINDOW_MS=<n>`). The next failure ends it. Its waiting messages, and any sent later, are counted as abandoned. Other actors go on.
+- **Limit:** an actor restarts at most 3 times in 10 seconds of processor time (`-DATTO_MAX_RESTARTS=<n>`, `-DATTO_RESTART_WINDOW_MS=<n>`). The next failure ends it. Its waiting messages, and any sent later, are counted as abandoned. Other actors go on.
 - **Reports:** every failure, and the number of abandoned messages, is written to stderr. See the [result protocol](C_CONTRACT.md#panic-and-result-protocol).
 
 A panic in `main`, or in a field's first value, still ends the program. Every field is part of the stored state, so a restart does not work out first values again.
@@ -51,7 +51,7 @@ A panic in `main`, or in a field's first value, still ends the program. Every fi
 
 - **No backoff.** The specification starts with a 10 ms wait that doubles. With one thread, waiting would hold up every other actor.
 - **The limit is per actor.** The specification gives it to a supervisor, and there are no supervisors here yet.
-- **Time is processor time.** Nothing in this runtime waits, so it is close to real time and never ahead of it. Timers or I/O would need a real clock.
+- **Time is processor time**, from C's `clock()`, not elapsed time. It stands still while the process is paused, waits for a CPU or is blocked on output. Earlier failures then expire later, so an actor can end sooner than the specification says, but it never gets more restarts. In return, a busy machine does not change what a program does, and standard C is enough. Timers or I/O would need an elapsed-time clock. `tests/runtime/restart_limit.c` checks the exact boundary with a clock of its own.
 - **`send` to an ended actor** is counted instead of failing as `TERMINATED`, because `send` has no result in the shared frontend yet.
 - **The exit status is still `main`'s**, even when an actor has ended. The specification leaves this open.
 

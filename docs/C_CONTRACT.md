@@ -55,7 +55,7 @@ An object is an array of `atto_slot`, a union with one member per field type, wi
 - **State** is an array of `int64_t`, one per field, and a `bool` is 0 or 1. Functions that use state, or call one that does, take it as the argument `self`. Others are unchanged.
 - **Blocks inside an expression**, such as a `handle_state` block with a result, may assign a variable that an operand to their left has already read. In functions with such a block, every variable is copied to a temporary when it is read.
 - **Turns** have the whole recursion limit and a whole memory area of their own, as in the guest Wasm, where each actor is a separate instance.
-- **Failures:** a panic in a turn restarts the actor from its state before that turn. After 3 restarts in 10 seconds, the next one ends the actor. Neither ends the program.
+- **Failures:** a panic in a turn restarts the actor from its state before that turn. After 3 restarts in 10 seconds of processor time, the next one ends the actor. Neither ends the program. Time in which the process does not run does not count, so an actor can end sooner than by real time, but never later.
 - **Limits:** 1,024 actors and 1,024 waiting messages. The reference host in `tests/support/reference.mjs` uses the same queue rule, so both print in the same order.
 
 ## Recursion

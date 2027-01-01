@@ -147,9 +147,9 @@ int32_t atto_attempt(void (*turn)(void)) {
     return turn_panic;
 }
 
-/* Processor time. Nothing in this runtime waits, so that is close to real time
- * and never ahead of it. Without a clock all failures count as simultaneous,
- * and an actor ends sooner. */
+/* Processor time, which stands still while the process does not run. So an actor
+ * may end sooner than by elapsed time, but never gets more restarts. Without a
+ * clock all failures count as simultaneous. */
 int64_t atto_elapsed_ms(void) {
     const clock_t t = clock();
     return t == (clock_t)-1 ? 0 : (int64_t)((double)t * 1000 / (double)CLOCKS_PER_SEC);
