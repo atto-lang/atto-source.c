@@ -53,7 +53,7 @@ export function generate(seed, dialect) {
   let pure = false; // inside a `common` `loop`
   let arms = 0; // conditional values around this expression
   const emit = (s) => lines.push('    '.repeat(indent) + s);
-  const fresh = (p) => `${p}${names++}`;
+  const fresh = (p) => `${p}${names++}`; // not i, u or f: `i8` is a type name
   const visible = (type, writable) => {
     const seen = new Set();
     return [...vars].reverse().filter((v) => !seen.has(v.name) && seen.add(v.name))
@@ -351,7 +351,7 @@ export function generate(seed, dialect) {
 
   function loop(d, first = false) {
     const bound = 1 + below(6);
-    const i = fresh('i');
+    const i = fresh('k');
     // A running total, printed after the loop, shows how often the body ran
     // to its end, so a wrong `break` or `continue` can't go unseen.
     const total = fresh('t');
