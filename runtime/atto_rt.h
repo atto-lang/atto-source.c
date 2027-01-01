@@ -35,6 +35,13 @@
 #endif
 
 ATTO_NORETURN void atto_panic(int32_t code);
+
+/* For programs with actors. `atto_attempt` runs one turn and returns 0, or the
+ * code of the panic that stopped it. Attempts do not nest. */
+int32_t atto_attempt(void (*turn)(void));
+int64_t atto_elapsed_ms(void);
+void atto_report_failure(uint32_t actor, int32_t code, int32_t ended);
+void atto_report_abandoned(uint32_t actor, int64_t messages);
 ATTO_NORETURN void atto_unreachable(void);
 void atto_print_i64(int64_t value);
 void atto_print_bool(int32_t value);

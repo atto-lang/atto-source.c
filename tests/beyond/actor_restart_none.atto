@@ -1,0 +1,13 @@
+// Built without restarts, the first failure ends the actor.
+// flags: ["-DATTO_MAX_RESTARTS=0"]
+// stdout: ""
+// status: "ACTOR:0 PANIC:1 ENDED; ACTOR:0 ABANDONED:11; RESULT:0"
+// reference: "ACTOR:0 PANIC:1 RESTARTED; ACTOR:0 PANIC:1 RESTARTED; ACTOR:0 PANIC:1 RESTARTED; ACTOR:0 PANIC:1 ENDED; ACTOR:0 ABANDONED:5; RESULT:0"
+define actor Scale as
+    receive(ActorMail<int> mail): void { stdio.println(mail.value * 4611686018427387904); return; }
+end
+pub fnc main(): int {
+    val a = spawn Scale();
+    for (let int i = 0; i < 6; i = i + 1) { a.send(2); a.send(0); }
+    return 0;
+}

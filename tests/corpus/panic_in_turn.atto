@@ -1,4 +1,4 @@
-// A panic in a turn ends the program, after the messages before it.
+// A panic in a turn loses that message only: the next one is handled.
 define actor Scale as
     receive(ActorMail<int> mail): void { stdio.println(mail.value * 4611686018427387904); return; }
 end

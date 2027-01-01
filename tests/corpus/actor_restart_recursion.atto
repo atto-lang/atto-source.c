@@ -1,0 +1,14 @@
+// Recursion too deep in a turn restarts the actor, and the next message has the
+// whole limit again.
+define actor Deep as
+    mtd down(int n): int {
+        if n == 0 then return 0; fi
+        return 1 + self.down(n - 1);
+    }
+    receive(ActorMail<int> mail): void { stdio.println(self.down(mail.value)); return; }
+end
+pub fnc main(): int {
+    val a = spawn Deep();
+    a.send(1000); a.send(5000); a.send(1000); a.send(5000); a.send(3);
+    return 0;
+}

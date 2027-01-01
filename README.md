@@ -19,11 +19,11 @@ AttoLang backend that lowers checked typed IR to portable C11, built by gcc, cla
 `attoc-c` takes one `.atto` file through the shared checked frontend from [atto-source.llvm](https://github.com/atto-lang/atto-source.llvm) (`frontend/`, crate `atto-compiler-browser`, pinned by commit in `Cargo.toml`). It then emits one C11 translation unit.
 
 - **Lowered:** `int` (checked signed 64-bit), `bool`, `string` and `double` (IEEE binary64; the shared frontend only accepts the name `float` so far); functions and recursion; `if`/`else`; `while`, `for` and `loop` with `break`/`continue`; the ternary operator; comparisons; eager `,` and `|` condition combinators; `And`/`Or`/`Xor`; classes with fields, constructors, methods and `copy!`/`copy!!`; attached struct values (`type Point = struct { ... } with { ... }`) in the forms the shared frontend accepts; plain enums, `Option<int>`, `Result<int,string>` and `Option<Result<int,string>>` with postfix `?`; `match` with guards; `throw Error(...)` and `trap`; recursion up to 1,024 live calls; file-local modules with plain or dotted names (`define module foo.bar`); `/`, which always gives a double; string `+`, comparisons, `trim`, `starts_with`, `ends_with` and `contains_literal`; `Integer.div_trunc` by divisors the checker proves safe; `stdio.print`/`println` of all four types.
-- **Actors:** `spawn` and `send` from ordinary functions, with `int` and `bool` state and messages. State is reached only through `handle_state`. Each message's memory is freed once it has been handled. A failure in an actor still ends the program. See [docs/ACTORS_AND_MEMORY.md](docs/ACTORS_AND_MEMORY.md).
+- **Actors:** `spawn` and `send` from ordinary functions, with `int` and `bool` state and messages. State is reached only through `handle_state`. Each message's memory is freed once it has been handled. A panic in an actor restarts it from its last good state, up to 3 times in 10 seconds. See [docs/ACTORS_AND_MEMORY.md](docs/ACTORS_AND_MEMORY.md).
 - **Rejected with `E_C_UNSUPPORTED`:** generators, actors in library units, and every other import.
 - **Rejected by the shared frontend**, so in every backend that uses it: enum variants with their own payload (`Run: int`), other `Option` and `Result` types, other types in actor state and messages, and actors that send, start actors or `throw`.
 - **Library units:** `--emit=c-library` compiles a file without `main` whose public functions use only `int` and `bool`. Units with string or class values are rejected for now, because joined strings and objects are never freed. See [Linking a unit from C](#linking-a-unit-from-c).
-- **Not yet:** `#line` mapping (the typed IR has no spans), actor restarts and supervision, CompCert and embedded targets.
+- **Not yet:** `#line` mapping (the typed IR has no spans), supervisors, CompCert and embedded targets.
 
 The emitted-C rules are in [docs/C_CONTRACT.md](docs/C_CONTRACT.md).
 
@@ -38,7 +38,7 @@ PORTABLE=1 node tests/parity.mjs        # portable checked-math form
 CC=tcc STRICT=0 OPT_LEVELS=-O0 node tests/parity.mjs
 ```
 
-`tests/parity.mjs` compiles every program in `tests/corpus/` two ways: attoc-c to a native binary, and the shared frontend to its reference guest Wasm, run under Node. It then compares stdout plus the final `RESULT:`/`PANIC:` line. Programs in `tests/beyond/` need more than the reference can do, so each one states the output it must give and how the reference stops. Programs in `tests/unsupported/` must be rejected. Each case reports `passed`, `failed` or `not executed`, and a run where nothing executed is a failure.
+`tests/parity.mjs` compiles every program in `tests/corpus/` two ways: attoc-c to a native binary, and the shared frontend to its reference guest Wasm, run under Node. It then compares stdout, the final `RESULT:`/`PANIC:` line and what was reported about actors. Programs in `tests/beyond/` need more than the reference can do, so each one states the output it must give and how the reference stops. Programs in `tests/unsupported/` must be rejected. Each case reports `passed`, `failed` or `not executed`, and a run where nothing executed is a failure.
 
 ### Parity with LLVM native output
 

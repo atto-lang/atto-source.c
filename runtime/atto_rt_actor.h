@@ -5,7 +5,11 @@
  * order they were sent, until none is left. The whole state is in this unit, so
  * a program without actors pays nothing for it.
  *
- * Both limits are fixed, so nothing is allocated. A program can be built with
+ * A failed turn does not end the program. Its changes to the state are dropped,
+ * and the actor goes on with its next message, or ends when it has failed too
+ * often.
+ *
+ * All limits are fixed, so nothing is allocated. A program can be built with
  * others.
  */
 #ifndef ATTO_RT_ACTOR_H
@@ -22,13 +26,29 @@
 #ifndef ATTO_MAIL_CAPACITY
 #define ATTO_MAIL_CAPACITY 1024
 #endif
+/* An actor restarts at most this often in this many milliseconds. The next
+ * failure ends it. */
+#ifndef ATTO_MAX_RESTARTS
+#define ATTO_MAX_RESTARTS 3
+#endif
+#ifndef ATTO_RESTART_WINDOW_MS
+#define ATTO_RESTART_WINDOW_MS 10000
+#endif
+#if ATTO_MAX_RESTARTS < 0 || ATTO_MAX_RESTARTS > 1000 || ATTO_RESTART_WINDOW_MS < 0
+#error "ATTO_MAX_RESTARTS must be from 0 to 1000, and ATTO_RESTART_WINDOW_MS at least 0"
+#endif
 #if ATTO_MAX_ACTORS < 1 || ATTO_MAX_ACTORS > 1048576 || ATTO_MAIL_CAPACITY < 1 || ATTO_MAIL_CAPACITY > 1048576
 #error "ATTO_MAX_ACTORS and ATTO_MAIL_CAPACITY must be from 1 to 1048576"
 #endif
 
 typedef struct atto_actor {
     uint32_t type;
-    int64_t received; /* messages so far: the next one's sequence number */
+    int32_t ended;     /* failed too often: handles no more messages */
+    int64_t received;  /* messages so far: the next one's sequence number */
+    int64_t abandoned; /* messages that reached it after it ended */
+    uint32_t restarts; /* kept in `restarted`, at most ATTO_MAX_RESTARTS */
+    uint32_t oldest;   /* place of the oldest one */
+    int64_t restarted[ATTO_MAX_RESTARTS + 1]; /* when; one spare, so never empty */
 } atto_actor;
 
 typedef struct atto_mail {
@@ -62,6 +82,26 @@ static inline atto_mail atto_mail_take(void) {
     atto_queue_first = (atto_queue_first + 1) % ATTO_MAIL_CAPACITY;
     --atto_queue_len;
     return m;
+}
+
+/* After a failed turn: restart the actor if it may, or end it. */
+static inline void atto_actor_failed(uint32_t ref, int32_t code) {
+    atto_actor *a = &atto_actors[ref];
+    const int64_t now = atto_elapsed_ms();
+    while (a->restarts && now - a->restarted[a->oldest] >= ATTO_RESTART_WINDOW_MS) {
+        a->oldest = (a->oldest + 1) % (ATTO_MAX_RESTARTS + 1);
+        --a->restarts;
+    }
+    a->ended = a->restarts == ATTO_MAX_RESTARTS;
+    if (!a->ended) a->restarted[(a->oldest + a->restarts++) % (ATTO_MAX_RESTARTS + 1)] = now;
+    atto_report_failure(ref, code, a->ended);
+}
+
+/* When no message is left: say which ones were never handled. */
+static inline void atto_actors_finish(void) {
+    for (uint32_t i = 0; i < atto_actor_count; ++i) {
+        if (atto_actors[i].abandoned) atto_report_abandoned(i, atto_actors[i].abandoned);
+    }
 }
 
 #endif /* ATTO_RT_ACTOR_H */

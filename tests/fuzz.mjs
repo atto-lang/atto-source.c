@@ -25,6 +25,7 @@ import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { generate } from './support/generate.mjs';
+import { nativeStatus } from './support/native_status.mjs';
 
 const { values: args } = parseArgs({ options: {
   seed: { type: 'string', default: '1' }, count: { type: 'string', default: '200' }, print: { type: 'boolean' },
@@ -110,16 +111,14 @@ async function check(source, id) {
     r = await run(process.execPath, [join(root, 'tests', 'support', 'run_reference.mjs'), f('.wasm')], limit);
     if (r.status !== 0) return { kind: 'reference did not finish', detail: `${r.signal ?? ''} ${r.stderr.trim()}` };
     const want = JSON.parse(r.stdout);
-    const panicked = want.status.startsWith('PANIC:');
+    const panicked = want.status.includes('PANIC:'); // main, or an actor that restarted
 
     for (const [i, [name, flags]] of builds.entries()) {
       r = await run(cc, [...strict, ...flags, '-I', join(root, 'runtime'), f('.c'), join(work, `rt${i}.o`), '-o', f(`.exe${i}`)]);
       if (r.status !== 0) return { kind: `cc failed (${name})`, detail: r.stderr.trim() };
       r = await run(f(`.exe${i}`), [], limit);
       if (r.timedOut) return { kind: `C (${name}) did not finish`, detail: `stopped after ${limit} ms` };
-      const last = r.stderr.trim().split('\n').pop();
-      const expectedExit = last.startsWith('RESULT:') ? 0 : last.startsWith('PANIC:') ? 101 : last === 'UNCAUGHT' ? 103 : null;
-      const status = r.status === expectedExit && r.signal === null ? last : `status=${r.status} signal=${r.signal} ${r.stderr.trim()}`;
+      const status = nativeStatus(r) ?? `status=${r.status} signal=${r.signal} ${r.stderr.trim()}`;
       if (r.stdout !== want.stdout || status !== want.status) {
         return { kind: `C (${name}) differs from Wasm`, detail: describe({ stdout: r.stdout, status }, want) };
       }

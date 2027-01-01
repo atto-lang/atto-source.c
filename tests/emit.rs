@@ -131,6 +131,17 @@ fn actors_add_one_header_and_a_memory_area_only_for_turns_that_need_it() {
 }
 
 #[test]
+fn a_turn_changes_the_state_only_when_it_succeeds() {
+    let c = atto_c::compile_to_c(&format!("{COUNTER}pub fnc main(): int {{ val a = spawn Counter(); a.send(1); return 0; }}")).unwrap();
+    let turn = c.split("static void atto_turn(void) {").nth(1).and_then(|t| t.split("\n}\n").next()).expect(&c);
+    let at = |text: &str| turn.find(text).unwrap_or_else(|| panic!("{text} not in {turn}"));
+    assert!(at("atto_work[i] = state[i]") < at("atto_attempt(atto_receive)"), "{turn}");
+    assert!(at("atto_attempt(atto_receive)") < at("if (panic)") && at("if (panic)") < at("state[i] = atto_work[i]"), "{turn}");
+    // Only the runtime may jump.
+    assert!(!c.contains("setjmp") && !c.contains("longjmp"), "{c}");
+}
+
+#[test]
 fn an_actor_that_is_never_started_costs_nothing() {
     let c = atto_c::compile_to_c(&format!("{COUNTER}pub fnc main(): int {{ return 0; }}")).unwrap();
     assert!(!c.contains("atto_rt_actor.h") && !c.contains("Counter"), "{c}");

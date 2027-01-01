@@ -2,7 +2,7 @@
 // free their memory when they end; the reference never frees any.
 // stdout: "main\n100\n"
 // status: "RESULT:0"
-// reference: "PANIC:3"
+// reference: "ACTOR:0 PANIC:3 RESTARTED; ACTOR:0 PANIC:3 RESTARTED; ACTOR:0 PANIC:3 RESTARTED; ACTOR:0 PANIC:3 ENDED; ACTOR:0 ABANDONED:88; RESULT:0"
 define actor Joiner as
     let int turns = 0;
     receive(ActorMail<int> mail): void {
