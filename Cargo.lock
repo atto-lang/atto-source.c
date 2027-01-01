@@ -5,7 +5,7 @@ version = 4
 [[package]]
 name = "atto-compiler-browser"
 version = "0.2.0"
-source = "git+https://github.com/atto-lang/atto-source.llvm?rev=ed5faa95f0d738dfb5f8b4155c68721cb6fd3ca1#ed5faa95f0d738dfb5f8b4155c68721cb6fd3ca1"
+source = "git+https://github.com/atto-lang/atto-source.llvm?rev=7663fc10c2b0bc550700fcc8873a284c10f0675b#7663fc10c2b0bc550700fcc8873a284c10f0675b"
 
 [[package]]
 name = "attoc-c"
