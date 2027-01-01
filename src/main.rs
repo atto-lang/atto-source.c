@@ -1,6 +1,6 @@
 //! attoc-c: compile one `.atto` file to a C11 translation unit.
 //!
-//! usage: attoc-c [--emit=c | --emit=reference-wasm] <input.atto> [-o <output>]
+//! usage: attoc-c [--select-arms-v1] [--emit=c | --emit=reference-wasm] <input.atto> [-o <output>]
 //!
 //!        attoc-c --emit=c-library --unit <layer/name> --header <name.atto.h> <input.atto> [-o <output>]
 //!
@@ -69,6 +69,10 @@ fn main() -> ExitCode {
     if args.first().map(String::as_str) == Some("--emit=c-library") {
         return library(&args[1..]);
     }
+    let select_arms = args.first().is_some_and(|a| a == "--select-arms-v1");
+    if select_arms {
+        args.remove(0);
+    }
     let mut wasm = false;
     if let Some(first) = args.first() {
         match first.as_str() {
@@ -94,7 +98,7 @@ fn main() -> ExitCode {
         [input] => (input.as_str(), None),
         [input, flag, output] if flag == "-o" => (input.as_str(), Some(output.as_str())),
         _ => {
-            eprintln!("usage: attoc-c [--emit=c | --emit=reference-wasm] <input.atto> [-o <output>]");
+            eprintln!("usage: attoc-c [--select-arms-v1] [--emit=c | --emit=reference-wasm] <input.atto> [-o <output>]");
             eprintln!("       attoc-c --emit=c-library --unit <layer/name> --header <name.atto.h> <input.atto> [-o <output>]");
             return ExitCode::from(2);
         }
@@ -105,6 +109,17 @@ fn main() -> ExitCode {
             eprintln!("{input}: cannot read valid UTF-8 source");
             return ExitCode::from(2);
         }
+    };
+    let source = if select_arms {
+        match atto_c::lower_select_arms_v1(&source) {
+            Ok(lowered) => lowered,
+            Err(e) => {
+                eprintln!("{input}:{e}");
+                return ExitCode::from(1);
+            }
+        }
+    } else {
+        source
     };
     let bytes = if wasm {
         atto_c::compile_reference_wasm(&source)
