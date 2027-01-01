@@ -54,6 +54,9 @@ jobs:
         run: cargo build --locked
       - name: Host tests
         run: cargo test --locked
+      - name: Shared select-arms corpus through generated C
+        if: ${{ matrix.cc != 'tcc' && !matrix.mode }}
+        run: CC=${{ matrix.cc }} node tests/select_arms_v1/check-corpus.mjs bash tests/select_arms_v1/run.sh
       - name: Differential parity against reference guest Wasm
         run: env CC=${{ matrix.cc }} ${{ matrix.env }} node tests/parity.mjs
 

@@ -12,6 +12,8 @@
 //! * `double` is IEEE binary64: one C operation per temporary, never fused;
 //! * output is a pure function of the source (no hash maps, clocks, randomness).
 
+mod select_arms_v1;
+
 use atto_compiler::ast::{BinOp, Type};
 use atto_compiler::check::{Import, PrintPiece, StrOp, TExpr, TFunc, TProgram, TStmt, TE};
 use atto_compiler::lexer::Tok;
@@ -42,6 +44,15 @@ fn unsupported(what: impl std::fmt::Display) -> Diagnostic {
 /// Compile one `.atto` source to a C11 translation unit.
 pub fn compile_to_c(source: &str) -> R<String> {
     emit(&check_source(source)?)
+}
+
+/// Check the portable static select arms of a closed `main` and lower it to
+/// scalar Atto for [`compile_to_c`] or [`compile_reference_wasm`].
+///
+/// # Errors
+/// The shared `E_SELECT_ARMS_*` line.
+pub fn lower_select_arms_v1(source: &str) -> Result<String, String> {
+    select_arms_v1::lower(source)
 }
 
 /// The exports of a library unit and the generated header that declares them.
