@@ -1,8 +1,8 @@
 //! atto-source.c: checked typed IR -> portable C11.
 //!
 //! Scope: closed programs (`int`, `bool`, `double`, `string`, classes, enums,
-//! `Option` and `Result`, functions, `if`, `match`, loops, `throw`, `trap`, `stdio.print`/`println` of those types and string literals). Every other
-//! construct is rejected with `E_C_UNSUPPORTED`; nothing is approximated.
+//! `Option` and `Result`, functions, `if`, `match`, loops, `throw`, `trap`, `stdio.print`/`println` of those types and string literals, and actors with
+//! `int` and `bool` state and messages). Every other construct is rejected with `E_C_UNSUPPORTED`; nothing is approximated.
 //!
 //! Emitted-C contract (see `docs/C_CONTRACT.md`):
 //! * strict C11, no GNU extensions, so tcc and CompCert accept it;
@@ -131,6 +131,8 @@ fn cty(t: Type) -> R<&'static str> {
         Type::Str => Ok("atto_str"),
         Type::Class(_) => Ok("atto_slot *"),
         t if tagged(t) => Ok("atto_slot *"),
+        // The position of the actor in the program's table.
+        Type::ActorRef(_) => Ok("uint32_t"),
         Type::Void => Ok("void"),
         other => Err(unsupported(format!("values of type {other:?}"))),
     }
@@ -217,6 +219,10 @@ struct Graph {
     counts: Vec<bool>,
     /// Functions a thrown Error can leave.
     throws: Vec<bool>,
+    /// Functions that use actor state, or call one that does.
+    state: Vec<bool>,
+    /// Functions with a block inside an expression.
+    blocks: Vec<bool>,
 }
 
 impl Graph {
@@ -238,13 +244,15 @@ impl Graph {
             .collect();
         let cyclic: Vec<bool> = (0..n).map(|u| reach[u][u]).collect();
         let counts = (0..n).map(|u| (0..n).any(|v| reach[u][v] && cyclic[v])).collect();
+        let state = (0..n).map(|u| bodies[u].state || reach[u].iter().zip(bodies).any(|(r, b)| *r && b.state)).collect();
         let mut throws: Vec<bool> = bodies.iter().map(|f| f.throws).collect();
         loop {
             let more: Vec<usize> = (0..n)
                 .filter(|&u| !throws[u] && bodies[u].calls.iter().any(|c| !c.trapped && throws[c.to as usize]))
                 .collect();
             if more.is_empty() {
-                return Graph { reach, counts, throws };
+                let blocks = bodies.iter().map(|f| f.blocks).collect();
+                return Graph { reach, counts, throws, state, blocks };
             }
             more.into_iter().for_each(|u| throws[u] = true);
         }
@@ -262,6 +270,10 @@ impl Graph {
     fn throws(&self, i: u32) -> bool {
         self.throws.get(i as usize) == Some(&true)
     }
+
+    fn state(&self, i: u32) -> bool {
+        self.state.get(i as usize) == Some(&true)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -278,6 +290,25 @@ struct Emitted {
     calls: Vec<CallTo>,
     /// Holds a `throw` of its own.
     throws: bool,
+    /// Reads or writes actor state itself.
+    state: bool,
+    /// Actor types it starts.
+    spawns: Vec<u32>,
+    /// Sends a message.
+    sends: bool,
+    /// Has a block inside an expression.
+    blocks: bool,
+}
+
+/// The state of an actor is an array with one `int64_t` per field. The typed IR
+/// numbers the fields of all actor types together.
+fn state_field(p: &TProgram, global: u32) -> R<String> {
+    let place = p.actors.iter().find_map(|a| a.inits.iter().position(|(g, _)| *g == global));
+    match (place, p.globals.get(global as usize)) {
+        // Nothing here can point into the memory that a turn frees.
+        (Some(k), Some(Type::Int | Type::Bool)) => Ok(format!("self[{k}]")),
+        _ => Err(unsupported("actor state other than int and bool")),
+    }
 }
 
 fn fn_name(p: &TProgram, i: u32) -> R<String> {
@@ -299,6 +330,10 @@ struct FnCx<'p> {
     uses: Uses,
     calls: Vec<CallTo>,
     throws: bool,
+    state: bool,
+    spawns: Vec<u32>,
+    sends: bool,
+    blocks: bool,
     /// Open `trap`s: (label id, whether a throw jumps to it).
     traps: Vec<(usize, bool)>,
     /// Needs an error record of its own, for a `trap`.
@@ -311,9 +346,18 @@ struct Uses {
     doubles: bool,
     strings: bool,
     objects: bool,
+    /// Makes joined strings or objects, rather than only using them.
+    allocates: bool,
 }
 
 impl Uses {
+    fn add(&mut self, other: Uses) {
+        self.doubles |= other.doubles;
+        self.strings |= other.strings;
+        self.objects |= other.objects;
+        self.allocates |= other.allocates;
+    }
+
     fn note(&mut self, t: Type) {
         self.doubles |= t == Type::Float;
         self.strings |= t == Type::Str;
@@ -322,6 +366,16 @@ impl Uses {
 }
 
 impl<'p> FnCx<'p> {
+    fn new(p: &'p TProgram, graph: &'p Graph, i: usize) -> Self {
+        FnCx { p, graph, i, throws: false, traps: Vec::new(), catches: false, body: String::new(), temps: Vec::new(), labels: 0, loops: Vec::new(), depth: 1, uses: Uses::default(), calls: Vec::new(), state: false, spawns: Vec::new(), sends: false, blocks: false }
+    }
+
+    fn declare_temps(&self, out: &mut String) {
+        for (j, c) in self.temps.iter().enumerate() {
+            writeln!(out, "    {c} t{j} = {};", zero(c)).unwrap();
+        }
+    }
+
     fn line(&mut self, s: &str) {
         for _ in 0..self.depth {
             self.body.push_str("    ");
@@ -392,7 +446,21 @@ impl<'p> FnCx<'p> {
                 self.in_data(*offset, *len)?;
                 format!("((atto_str){{atto_data + {offset}, {len}}})")
             }
+            // A block in a later operand may assign the variable, so read it now.
+            TExpr::Local(i) if self.graph.blocks.get(self.i) == Some(&true) => {
+                let t = self.temp(e.ty)?;
+                self.line(&format!("{t} = v{i};"));
+                t
+            }
             TExpr::Local(i) => format!("v{i}"),
+            TExpr::InlineTask { body, value } => {
+                self.blocks = true;
+                self.stmts(body)?;
+                match value {
+                    Some(value) => self.atom(value)?,
+                    None => String::new(),
+                }
+            }
             TExpr::Str(op, a, b) => {
                 let f = match op {
                     StrOp::Eq => "atto_str_eq",
@@ -403,6 +471,7 @@ impl<'p> FnCx<'p> {
                     StrOp::Concat => "atto_str_concat",
                     StrOp::Cmp => "atto_str_cmp",
                 };
+                self.uses.allocates |= *op == StrOp::Concat;
                 let mut args = self.atom(a)?;
                 if let Some(b) = b {
                     args = format!("{args}, {}", self.atom(b)?);
@@ -495,6 +564,9 @@ impl<'p> FnCx<'p> {
                 if self.graph.counts(*i) {
                     vals.push(if recursive { "depth + 1" } else { "depth" }.to_string());
                 }
+                if self.graph.state(*i) {
+                    vals.push("self".into());
+                }
                 if throws {
                     vals.push("err".into());
                     self.catches |= !self.traps.is_empty();
@@ -551,6 +623,7 @@ impl<'p> FnCx<'p> {
             }
             TExpr::Alloc(bytes) if matches!(e.ty, Type::Class(_)) && bytes % FIELD_BYTES == 0 => {
                 let t = self.temp(e.ty)?;
+                self.uses.allocates = true;
                 self.line(&format!("{t} = atto_object({});", bytes / FIELD_BYTES));
                 t
             }
@@ -565,6 +638,7 @@ impl<'p> FnCx<'p> {
             // `tmp` is a scratch local for the Wasm emitter only. Like the
             // guest Wasm, take the memory before evaluating the payload.
             TExpr::AdtNew { tag, payload, .. } if tagged(e.ty) => {
+                self.uses.allocates = true;
                 let t = self.temp(e.ty)?;
                 self.line(&format!("{t} = atto_object(2);"));
                 self.line(&format!("{} = {tag};", field(&t, TAG, Type::Bool)?));
@@ -577,6 +651,7 @@ impl<'p> FnCx<'p> {
             // Some(value), or None when evaluating it threw. A panic is not
             // caught. The `_tmp`s are scratch locals for the Wasm emitter only.
             TExpr::Trap { value, .. } if tagged(e.ty) => {
+                self.uses.allocates = true;
                 let id = self.labels;
                 self.labels += 1;
                 self.traps.push((id, false));
@@ -644,6 +719,28 @@ impl<'p> FnCx<'p> {
                 }
                 String::new()
             }
+            // Read now: a later operand may assign the field.
+            TExpr::GlobalGet(g) => {
+                self.state = true;
+                let f = state_field(self.p, *g)?;
+                let t = self.temp(e.ty)?;
+                let cast = if e.ty == Type::Bool { "(int32_t)" } else { "" };
+                self.line(&format!("{t} = {cast}{f};"));
+                t
+            }
+            TExpr::Spawn(a) => {
+                self.spawns.push(*a);
+                let t = self.temp(e.ty)?;
+                self.line(&format!("{t} = atto_spawn({a});"));
+                t
+            }
+            TExpr::Send { target, value } => {
+                self.sends = true;
+                let to = self.atom(target)?;
+                let v = self.atom(value)?;
+                self.line(&format!("atto_send({to}, {v});"));
+                String::new()
+            }
             other => return Err(unsupported(format!("expression {}", variant_name(other)))),
         })
     }
@@ -666,6 +763,12 @@ impl<'p> FnCx<'p> {
                 let o = self.atom(obj)?;
                 let x = self.atom(value)?;
                 self.line(&format!("{} = {x};", field(&o, *offset, *ty)?));
+            }
+            TStmt::GlobalSet(g, v) => {
+                self.state = true;
+                let f = state_field(self.p, *g)?;
+                let x = self.atom(v)?;
+                self.line(&format!("{f} = {x};"));
             }
             TStmt::Expr(e) => {
                 // Operands are side-effect free; effects were emitted already.
@@ -755,6 +858,9 @@ fn signature(p: &TProgram, graph: &Graph, i: usize) -> R<String> {
     if graph.counts(i as u32) {
         params.push("uint32_t depth".to_string());
     }
+    if graph.state(i as u32) {
+        params.push("int64_t *self".to_string());
+    }
     if graph.throws(i as u32) {
         params.push("atto_error *err".to_string());
     }
@@ -771,7 +877,7 @@ fn signature(p: &TProgram, graph: &Graph, i: usize) -> R<String> {
 
 fn function(p: &TProgram, graph: &Graph, i: usize, f: &TFunc) -> R<Emitted> {
     let mut out = String::new();
-    let mut cx = FnCx { p, graph, i, throws: false, traps: Vec::new(), catches: false, body: String::new(), temps: Vec::new(), labels: 0, loops: Vec::new(), depth: 1, uses: Uses::default(), calls: Vec::new() };
+    let mut cx = FnCx::new(p, graph, i);
     cx.stmts(&f.body)?;
     if f.ret == Type::Void {
         cx.line("return;");
@@ -787,15 +893,13 @@ fn function(p: &TProgram, graph: &Graph, i: usize, f: &TFunc) -> R<Emitted> {
         let c = cty(*t)?;
         writeln!(out, "    {c} v{} = {};", j + f.params.len(), zero(c)).unwrap();
     }
-    for (j, c) in cx.temps.iter().enumerate() {
-        writeln!(out, "    {c} t{j} = {};", zero(c)).unwrap();
-    }
+    cx.declare_temps(&mut out);
     out.push_str(&cx.body);
     out.push_str("}\n\n");
     for t in f.params.iter().chain(&f.locals).chain([&f.ret]) {
         cx.uses.note(*t);
     }
-    Ok(Emitted { text: out, uses: cx.uses, calls: cx.calls, throws: cx.throws })
+    Ok(Emitted { text: out, uses: cx.uses, calls: cx.calls, throws: cx.throws, state: cx.state, spawns: cx.spawns, sends: cx.sends, blocks: cx.blocks })
 }
 
 fn emit_library(p: &TProgram, graph: &Graph, functions: &[Emitted], library: &Library, mut out: String) -> R<String> {
@@ -841,20 +945,129 @@ fn emit_library(p: &TProgram, graph: &Graph, functions: &[Emitted], library: &Li
     Ok(out)
 }
 
+/// The part of a program that starts actors and hands them their messages.
+struct Actors {
+    text: String,
+    /// Turns make strings or objects, which needs `atto_rt_obj.h`.
+    turn_area: bool,
+    /// Something is ever sent.
+    mail: bool,
+}
+
+/// `None` when nothing reachable starts an actor.
+fn emit_actors(p: &TProgram, graph: &Graph, functions: &[Emitted], started: &[bool], mail: bool) -> R<Option<Actors>> {
+    let types: Vec<usize> = (0..p.actors.len()).filter(|a| started[*a]).collect();
+    if graph.state(p.main) {
+        return Err(unsupported("actor state outside an actor"));
+    }
+    if types.is_empty() {
+        return Ok(None);
+    }
+    let fields = types.iter().map(|a| p.actors[*a].inits.len()).max().unwrap_or(0);
+    let mut out = String::new();
+    if fields > 0 {
+        writeln!(out, "static int64_t atto_state[ATTO_MAX_ACTORS][{fields}];\n").unwrap();
+    }
+    let start = |a: usize| format!("atto_start{a}_{}", c_ident(&p.actors[a].name));
+    for &a in types.iter().filter(|a| !p.actors[**a].inits.is_empty()) {
+        let mut cx = FnCx::new(p, graph, p.main as usize);
+        for (global, init) in &p.actors[a].inits {
+            cx.stmt(&TStmt::GlobalSet(*global, init.clone()))?;
+        }
+        if !cx.calls.is_empty() || cx.uses.allocates || cx.sends || !cx.spawns.is_empty() {
+            return Err(unsupported("an actor field whose first value is not a constant"));
+        }
+        writeln!(out, "static void {}(int64_t *self) {{", start(a)).unwrap();
+        cx.declare_temps(&mut out);
+        out.push_str(&cx.body);
+        out.push_str("}\n\n");
+    }
+    out.push_str("static uint32_t atto_spawn(uint32_t type) {\n    const uint32_t ref = atto_actor_new(type);\n");
+    if fields > 0 {
+        out.push_str("    int64_t *self = atto_state[ref];\n    switch (type) {\n");
+        for &a in &types {
+            writeln!(out, "    case {a}:").unwrap();
+            if !p.actors[a].inits.is_empty() {
+                writeln!(out, "        {}(self);", start(a)).unwrap();
+            }
+            out.push_str("        break;\n");
+        }
+        out.push_str("    default:\n        atto_unreachable();\n    }\n");
+    }
+    out.push_str("    return ref;\n}\n\n");
+
+    // Everything a turn can run.
+    let mut turn = vec![false; functions.len()];
+    let mut pending: Vec<u32> = types.iter().filter_map(|a| p.actors[*a].receive).collect();
+    let mut uses = Uses::default();
+    while let Some(i) = pending.pop() {
+        if !std::mem::replace(&mut turn[i as usize], true) {
+            let f = &functions[i as usize];
+            // The queue hands out one message at a time and a full queue is
+            // emptied from `send`, which must not happen inside a turn.
+            if f.sends || !f.spawns.is_empty() {
+                return Err(unsupported("an actor that starts actors or sends messages"));
+            }
+            uses.add(f.uses);
+            pending.extend(f.calls.iter().map(|c| c.to));
+        }
+    }
+    // A program that never sends needs neither turns nor `send`.
+    if !mail {
+        return Ok(Some(Actors { text: out, turn_area: false, mail }));
+    }
+
+    if uses.allocates {
+        out.push_str("static atto_slot atto_turn_area[ATTO_HEAP_BYTES / 8];\n\n");
+    }
+    out.push_str("/* Hand the oldest message to its actor. */\nstatic void atto_turn(void) {\n");
+    out.push_str("    const atto_mail m = atto_mail_take();\n    atto_actor *actor = &atto_actors[m.to];\n");
+    out.push_str("    const int64_t sequence = actor->received++;\n");
+    if uses.allocates {
+        out.push_str("    atto_area area = {atto_turn_area, 0};\n    atto_area_swap(&area);\n");
+        writeln!(out, "    atto_heap_init({});", p.data.len()).unwrap();
+    }
+    out.push_str("    switch (actor->type) {\n");
+    for &a in &types {
+        let Some(receive) = p.actors[a].receive else { continue };
+        if graph.throws(receive) {
+            return Err(unsupported("an Error thrown out of an actor"));
+        }
+        let mut args = Vec::new();
+        if graph.counts(receive) {
+            args.push("0");
+        }
+        if graph.state(receive) {
+            args.push("atto_state[m.to]");
+        }
+        args.extend(["m.value", "sequence"]);
+        writeln!(out, "    case {a}:\n        {}({});\n        break;", fn_name(p, receive)?, args.join(", ")).unwrap();
+    }
+    out.push_str("    default:\n        atto_unreachable();\n    }\n");
+    if uses.allocates {
+        out.push_str("    /* State and mail hold only numbers, so nothing refers to the area now. */\n    atto_area_swap(&area);\n");
+    }
+    out.push_str("}\n\n");
+    out.push_str("static void atto_send(uint32_t to, int64_t value) {\n");
+    out.push_str("    if (atto_queue_len == ATTO_MAIL_CAPACITY) atto_turn();\n    atto_mail_put(to, value);\n}\n\n");
+    Ok(Some(Actors { text: out, turn_area: uses.allocates, mail }))
+}
+
 /// Emit one C11 translation unit for a checked program.
 pub fn emit(p: &TProgram) -> R<String> {
     emit_unit(p, None)
 }
 
 fn emit_unit(p: &TProgram, library: Option<&Library>) -> R<String> {
-    if !p.actors.is_empty() || !p.globals.is_empty() {
-        return Err(unsupported("actors"));
+    if library.is_some() && !p.actors.is_empty() {
+        return Err(unsupported("actors in a library unit"));
     }
     if !p.generators.is_empty() {
         return Err(unsupported("generators"));
     }
     if let Some(bad) = p.imports.iter().find(|i| {
-        !matches!(i, Import::PrintI64 | Import::PrintF64 | Import::PrintBool | Import::PrintStr | Import::PrintNewline)
+        !matches!(i, Import::PrintI64 | Import::PrintF64 | Import::PrintBool | Import::PrintStr | Import::PrintNewline
+            | Import::ActorSpawn | Import::ActorSend)
     }) {
         return Err(unsupported(format!("the host import {}", bad.name())));
     }
@@ -878,17 +1091,34 @@ fn emit_unit(p: &TProgram, library: Option<&Library>) -> R<String> {
     // compilers warn about unused static functions.
     let mut reached = vec![library.is_some(); functions.len()];
     let mut pending = vec![p.main];
-    while let Some(i) = pending.pop() {
-        if !std::mem::replace(&mut reached[i as usize], true) {
-            pending.extend(functions[i as usize].calls.iter().map(|c| c.to));
+    // An actor type counts once something reachable starts it, and its receive
+    // once something reachable sends. Actors themselves do neither.
+    let mut started = vec![false; p.actors.len()];
+    let mut mail = false;
+    loop {
+        while let Some(i) = pending.pop() {
+            if !std::mem::replace(&mut reached[i as usize], true) {
+                let f = &functions[i as usize];
+                pending.extend(f.calls.iter().map(|c| c.to));
+                mail |= f.sends;
+                for &a in &f.spawns {
+                    *started.get_mut(a as usize).ok_or_else(|| unsupported("an unknown actor type"))? = true;
+                }
+            }
+        }
+        if mail {
+            let receives = p.actors.iter().zip(&started).filter(|(_, s)| **s).filter_map(|(a, _)| a.receive);
+            pending.extend(receives.filter(|r| !reached[*r as usize]));
+        }
+        if pending.is_empty() {
+            break;
         }
     }
     let mut uses = Uses::default();
     for (_, Emitted { uses: u, .. }) in functions.iter().enumerate().filter(|(i, _)| reached[*i]) {
-        uses.doubles |= u.doubles;
-        uses.strings |= u.strings;
-        uses.objects |= u.objects;
+        uses.add(*u);
     }
+    let actors = emit_actors(p, &graph, &functions, &started, mail)?;
 
     let mut out = String::new();
     writeln!(
@@ -903,8 +1133,11 @@ fn emit_unit(p: &TProgram, library: Option<&Library>) -> R<String> {
     if uses.strings {
         out.push_str("#include \"atto_rt_str.h\"\n");
     }
-    if uses.objects {
+    if uses.objects || actors.as_ref().is_some_and(|a| a.turn_area) {
         out.push_str("#include \"atto_rt_obj.h\"\n");
+    }
+    if actors.is_some() {
+        out.push_str("#include \"atto_rt_actor.h\"\n");
     }
     out.push('\n');
     if let Some(l) = library {
@@ -931,6 +1164,9 @@ fn emit_unit(p: &TProgram, library: Option<&Library>) -> R<String> {
         writeln!(out, "{};", signature(p, &graph, i)?).unwrap();
     }
     out.push('\n');
+    if let Some(a) = &actors {
+        out.push_str(&a.text);
+    }
     for (_, f) in functions.iter().enumerate().filter(|(i, _)| reached[*i]) {
         out.push_str(&f.text);
     }
@@ -952,6 +1188,10 @@ fn emit_unit(p: &TProgram, library: Option<&Library>) -> R<String> {
     writeln!(out, "    {set}{entry}({});", args.join(", ")).unwrap();
     if throws {
         out.push_str("    if (error.thrown) atto_uncaught(error.message);\n");
+    }
+    // Actors handle the mail that is left. Not reached when main failed.
+    if actors.is_some_and(|a| a.mail) {
+        out.push_str("    while (atto_queue_len) atto_turn();\n");
     }
     writeln!(out, "    return {result};\n}}").unwrap();
     Ok(out)

@@ -2,16 +2,15 @@
  *
  * A string is a view of valid UTF-8 bytes. Literals live in the program's
  * constant data and `trim` returns a view, so only concatenation allocates.
- * Allocations come from one fixed area and are never freed. When it is full
- * the program panics with ATTO_PANIC_HEAP, as the reference guest Wasm does.
+ * Allocations come from one fixed area and are never freed one by one. When it
+ * is full the program panics with ATTO_PANIC_HEAP, as the reference guest Wasm
+ * does. An actor's turn has an area of its own; see atto_rt_obj.h.
  */
 #ifndef ATTO_RT_STR_H
 #define ATTO_RT_STR_H
 
 #include "atto_rt.h"
 #include <string.h>
-
-#define ATTO_PANIC_HEAP 3
 
 typedef struct atto_str {
     const unsigned char *ptr; /* may be null when len is 0 */

@@ -85,27 +85,24 @@ void atto_print_str(const unsigned char *bytes, uint32_t len) {
     if (len) fwrite(bytes, 1, len, stdout);
 }
 
-/* 1 MiB, like the reference. A program that joins more can be built with a
- * larger value, in multiples of 8 and below 1 GiB. */
-#ifndef ATTO_HEAP_BYTES
-#define ATTO_HEAP_BYTES 1048576
-#endif
-#if ATTO_HEAP_BYTES < 8 || ATTO_HEAP_BYTES % 8 != 0 || ATTO_HEAP_BYTES >= 1073741824
-#error "ATTO_HEAP_BYTES must be a multiple of 8, below 1 GiB"
-#endif
-/* One slot for every 8 bytes counted. */
 static atto_slot heap[ATTO_HEAP_BYTES / 8];
-static uint32_t heap_used;
+static atto_area area = {heap, 0};
+
+void atto_area_swap(atto_area *other) {
+    const atto_area mine = area;
+    area = *other;
+    *other = mine;
+}
 
 void atto_heap_init(uint32_t used) {
-    heap_used = used < ATTO_HEAP_BYTES ? (used + 7) & ~UINT32_C(7) : ATTO_HEAP_BYTES;
+    area.used = used < ATTO_HEAP_BYTES ? (used + 7) & ~UINT32_C(7) : ATTO_HEAP_BYTES;
 }
 
 /* `size` is a multiple of 8. */
 static atto_slot *take(uint32_t size) {
-    atto_slot *p = heap + heap_used / 8;
-    if (size > ATTO_HEAP_BYTES - heap_used) atto_panic(ATTO_PANIC_HEAP);
-    heap_used += size;
+    atto_slot *p = area.slots + area.used / 8;
+    if (size > ATTO_HEAP_BYTES - area.used) atto_panic(ATTO_PANIC_HEAP);
+    area.used += size;
     return p;
 }
 
