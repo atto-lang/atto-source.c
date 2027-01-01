@@ -1,0 +1,25 @@
+// A failed turn changes nothing in the state, even if a guard had already
+// finished. Its message is lost and its sequence number is not used again.
+// Messages that were waiting, and the other actor, are not affected.
+define actor Account as
+    let int total = 10;
+    let bool used = false;
+    receive(ActorMail<int> mail): void {
+        self.handle_state(critical-write |s| -> { s.total = s.total + mail.value; s.used = mail.value < 0; });
+        stdio.println(self.handle_state(critical-read |s| -> s.total));
+        if mail.value < 0 then
+            stdio.println("fails");
+            stdio.println(mail.value / (mail.value - mail.value) > 0.0);
+            self.handle_state(critical-write |s| -> { s.total = s.total * 9223372036854775807; });
+        fi
+        stdio.println(mail.sequence);
+        stdio.println(self.handle_state(critical-read |s| -> s.used));
+        return;
+    }
+end
+pub fnc main(): int {
+    val a = spawn Account();
+    val b = spawn Account();
+    a.send(1); b.send(100); a.send(-5); b.send(200); a.send(2); a.send(-7); a.send(3); b.send(300);
+    return 7;
+}

@@ -28,9 +28,32 @@ This is safe because nothing can point into the area afterwards:
 | The result of `receive` | `void` |
 | `main`'s values | A turn can't reach them, and `main` has its own area |
 
-So an actor can handle any number of messages in a fixed amount of memory. The reference guest Wasm never frees, and stops with panic 3 in `tests/beyond/actor_turn_memory.atto`, where the C program finishes.
+So an actor can handle any number of messages in a fixed amount of memory. The reference guest Wasm never frees, so its actor in `tests/beyond/actor_turn_memory.atto` runs out of memory (panic 3) until it has used up its restarts. The C program finishes.
 
 The area is emitted only when a turn can make strings or objects. Each turn has the full `ATTO_HEAP_BYTES`, whatever `main` has used.
+
+## Built: a failed actor restarts
+
+A panic in a turn does not end the program. This follows [Restarting a failed actor](https://github.com/atto-lang/atto-spec/blob/main/spec/18-runtime-guarantees.md#restarting-a-failed-actor):
+
+- **State:** a turn works on a copy of the actor's fields. The copy is stored only when the turn succeeds, so a failed turn changes nothing, even in a `handle_state` block that had finished.
+- **Mail:** the message that failed is not delivered again. Messages that were waiting stay in their order. The failed message keeps its sequence number, so the next message gets the next one.
+- **Memory:** the turn's area is emptied, as after a successful turn.
+- **Output** that the turn had printed stays.
+- **Limit:** an actor restarts at most 3 times in 10 seconds of processor time (`-DATTO_MAX_RESTARTS=<n>`, `-DATTO_RESTART_WINDOW_MS=<n>`). The next failure ends it. Its waiting messages, and any sent later, are counted as abandoned. Other actors go on.
+- **Reports:** every failure, and the number of abandoned messages, is written to stderr. See the [result protocol](C_CONTRACT.md#panic-and-result-protocol).
+
+A panic in `main`, or in a field's first value, still ends the program. Every field is part of the stored state, so a restart does not work out first values again.
+
+**How a turn stops.** `atto_attempt` in `runtime/atto_rt.c` runs the turn, and `atto_panic` jumps back to it with `longjmp`. Generated code has no jumps. The other choice was to check a flag after every call and every checked operation that can panic, which would slow down code that never fails. On an Apple silicon Mac, a message that only adds to a total takes about 6 ns instead of 2 ns. macOS has to use `_setjmp`: plain `setjmp` also saves the signal mask, which took 270 ns.
+
+**What differs from the specification:**
+
+- **No backoff.** The specification starts with a 10 ms wait that doubles. With one thread, waiting would hold up every other actor.
+- **The limit is per actor.** The specification gives it to a supervisor, and there are no supervisors here yet.
+- **Time is processor time**, from C's `clock()`, not elapsed time. It stands still while the process is paused, waits for a CPU or is blocked on output. Earlier failures then expire later, so an actor can end sooner than the specification says, but it never gets more restarts. In return, a busy machine does not change what a program does, and standard C is enough. Timers or I/O would need an elapsed-time clock. `tests/runtime/restart_limit.c` checks the exact boundary with a clock of its own.
+- **`send` to an ended actor** is counted instead of failing as `TERMINATED`, because `send` has no result in the shared frontend yet.
+- **The exit status is still `main`'s**, even when an actor has ended. The specification leaves this open.
 
 ## Planned: strings and objects in state and messages
 
@@ -40,14 +63,6 @@ The shared frontend has to accept these first. Two rules then keep the table abo
 - **State is copied at the end of a turn.** Each actor owns two halves. A successful turn copies everything its state still uses into the unused half, then switches to it. Old values need no separate freeing. A turn that changes no such field copies nothing.
 
 Copying costs time in proportion to the state that is still in use, not to what the turn made. It needs no reference counts, no garbage collector and no write barrier.
-
-## Planned: a failed actor restarts
-
-Today a panic in a turn ends the program. The [runtime guarantees](https://github.com/atto-lang/atto-spec/blob/main/spec/18-runtime-guarantees.md) want the actor to restart from its last committed state, keep its waiting messages and leave other actors running. Until then, do not run untrusted actors on this backend.
-
-- **State:** keep the values from before the turn and put them back on failure. With two halves, that means not switching.
-- **Memory:** empty the turn's area, as after a successful turn.
-- **Unwinding:** panics inside a turn have to return to the queue loop. Either each call checks a flag, as `throw` does now, or `atto_panic` uses `longjmp`. The flag works on every C compiler and target. `longjmp` adds nothing to calls that succeed. To be measured before choosing.
 
 ## Planned: actors that send and start actors
 

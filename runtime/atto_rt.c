@@ -5,6 +5,10 @@
  *   - a panic writes "PANIC:<code>" to stderr and exits with status 101;
  *   - an Error that main does not trap writes its message and then "UNCAUGHT"
  *     to stderr and exits with status 103;
+ *   - a panic in an actor's turn writes "ACTOR:<n> PANIC:<code> RESTARTED" or
+ *     "... ENDED" to stderr, and the program goes on;
+ *   - mail that an ended actor never handled is counted at the end, in
+ *     "ACTOR:<n> ABANDONED:<messages>" on stderr;
  *   - a normal return writes "RESULT:<main result>" to stderr and exits 0.
  */
 #include "atto_rt.h"
@@ -13,9 +17,11 @@
 #include "atto_rt_obj.h"
 
 #include <inttypes.h>
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 void atto_print_i64(int64_t value) { printf("%" PRId64, value); }
 
@@ -118,7 +124,52 @@ atto_slot *atto_object(uint32_t fields) {
 
 void atto_print_newline(void) { putchar('\n'); }
 
+/* On BSD systems, which include macOS, `setjmp` also saves the signal mask. That
+ * takes a system call for every message, and nothing here changes the mask. */
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__)
+#define turn_setjmp _setjmp
+#define turn_longjmp _longjmp
+#else
+#define turn_setjmp setjmp
+#define turn_longjmp longjmp
+#endif
+
+/* Set while a turn runs: where its panic goes, and which one it was. */
+static jmp_buf turn_start;
+static int32_t in_turn;
+static int32_t turn_panic;
+
+int32_t atto_attempt(void (*turn)(void)) {
+    turn_panic = 0;
+    in_turn = 1;
+    if (turn_setjmp(turn_start) == 0) turn();
+    in_turn = 0;
+    return turn_panic;
+}
+
+/* Processor time, which stands still while the process does not run. So an actor
+ * may end sooner than by elapsed time, but never gets more restarts. Without a
+ * clock all failures count as simultaneous. */
+int64_t atto_elapsed_ms(void) {
+    const clock_t t = clock();
+    return t == (clock_t)-1 ? 0 : (int64_t)((double)t * 1000 / (double)CLOCKS_PER_SEC);
+}
+
+void atto_report_failure(uint32_t actor, int32_t code, int32_t ended) {
+    fflush(stdout);
+    fprintf(stderr, "ACTOR:%" PRIu32 " PANIC:%" PRId32 " %s\n", actor, code, ended ? "ENDED" : "RESTARTED");
+}
+
+void atto_report_abandoned(uint32_t actor, int64_t messages) {
+    fflush(stdout);
+    fprintf(stderr, "ACTOR:%" PRIu32 " ABANDONED:%" PRId64 "\n", actor, messages);
+}
+
 void atto_panic(int32_t code) {
+    if (in_turn) {
+        turn_panic = code;
+        turn_longjmp(turn_start, 1);
+    }
     fflush(stdout);
     fprintf(stderr, "PANIC:%" PRId32 "\n", code);
     exit(101);

@@ -18,6 +18,7 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { nativeStatus } from './support/native_status.mjs';
 import { reference } from './support/reference.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -41,15 +42,6 @@ console.log(`# attoc-c: ${run(attoc, ['--version']).stdout.trim()}`);
 console.log(`# cc: ${cc} (${ccVersion})`);
 console.log(`# node: ${process.version}; flags: ${opts.join(' ')}${sanitize ? ' +ubsan/asan' : ''}${portable ? ' +portable-checked' : ''}${soft ? ' +soft-i64' : ''}`);
 
-function nativeStatus(r) {
-  const lines = r.stderr.trim().split('\n');
-  const last = lines[lines.length - 1] || '';
-  if (r.status === 0 && last.startsWith('RESULT:')) return last;
-  if (r.status === 101 && last.startsWith('PANIC:')) return last;
-  if (r.status === 103 && last === 'UNCAUGHT') return last;
-  return `UNEXPECTED(status=${r.status} signal=${r.signal}): ${r.stderr.trim()}`;
-}
-
 const work = mkdtempSync(join(tmpdir(), 'atto-c-parity-'));
 let failed = 0, passed = 0, notExecuted = 0;
 try {
@@ -63,7 +55,8 @@ try {
   ];
 
   // Programs in tests/beyond/ need more than the reference can do. Their first
-  // lines say what the native binary must print and how the reference stops.
+  // lines say what the native binary must print and how the reference stops. A
+  // `flags` line adds C compiler flags, to build with other limits.
   const corpus = join(root, 'tests', 'corpus'), beyond = join(root, 'tests', 'beyond');
   const cases = [corpus, beyond].flatMap((dir) => readdirSync(dir).filter(chosen).sort().map((f) => join(dir, f)));
   for (const src of cases) {
@@ -75,24 +68,26 @@ try {
     r = run(attoc, ['--emit=reference-wasm', src, '-o', wasm]);
     if (r.status !== 0) { console.log(`not executed ${name}: reference: ${r.stderr.trim()}`); notExecuted++; continue; }
     let ref = await reference(readFileSync(wasm));
+    let flags = [];
     if (ref.notExecuted) { console.log(`not executed ${name}: ${ref.notExecuted}`); notExecuted++; continue; }
     if (dirname(src) === beyond) {
       const text = readFileSync(src, 'utf8');
-      const want = (key) => JSON.parse(text.match(new RegExp(`^// ${key}: (.*)$`, 'm'))[1]);
+      const want = (key, other) => JSON.parse(text.match(new RegExp(`^// ${key}: (.*)$`, 'm'))?.[1] ?? other);
       if (ref.status !== want('reference')) {
         console.log(`failed ${name}: the reference ended with ${ref.status}; move this program to tests/corpus/?`);
         failed++;
         continue;
       }
       ref = { stdout: want('stdout'), status: want('status') };
+      flags = want('flags', '[]');
     }
 
     for (const opt of opts) {
       const exe = join(work, `${name}${opt}`);
-      r = run(cc, [...rtObjFlags(opt), c, join(root, 'runtime', 'atto_rt.c'), '-o', exe]);
+      r = run(cc, [...rtObjFlags(opt), ...flags, c, join(root, 'runtime', 'atto_rt.c'), '-o', exe]);
       if (r.status !== 0) { console.log(`failed ${name} ${opt}: cc: ${r.stderr.trim()}`); failed++; continue; }
       const g = run(exe, [], { env: { ...process.env, ASAN_OPTIONS: 'detect_leaks=0' } });
-      const got = { stdout: g.stdout, status: nativeStatus(g) };
+      const got = { stdout: g.stdout, status: nativeStatus(g) ?? `UNEXPECTED(status=${g.status} signal=${g.signal}): ${g.stderr.trim()}` };
       if (got.stdout === ref.stdout && got.status === ref.status) {
         console.log(`passed ${name} ${opt}: ${got.status}`);
         passed++;

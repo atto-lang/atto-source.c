@@ -1031,14 +1031,12 @@ fn emit_actors(p: &TProgram, graph: &Graph, functions: &[Emitted], started: &[bo
     if uses.allocates {
         out.push_str("static atto_slot atto_turn_area[ATTO_HEAP_BYTES / 8];\n\n");
     }
-    out.push_str("/* Hand the oldest message to its actor. */\nstatic void atto_turn(void) {\n");
-    out.push_str("    const atto_mail m = atto_mail_take();\n    atto_actor *actor = &atto_actors[m.to];\n");
-    out.push_str("    const int64_t sequence = actor->received++;\n");
-    if uses.allocates {
-        out.push_str("    atto_area area = {atto_turn_area, 0};\n    atto_area_swap(&area);\n");
-        writeln!(out, "    atto_heap_init({});", p.data.len()).unwrap();
+    // A turn works on a copy of the state, which is kept only if it succeeds.
+    if fields > 0 {
+        writeln!(out, "static int64_t atto_work[{fields}];").unwrap();
     }
-    out.push_str("    switch (actor->type) {\n");
+    out.push_str("static atto_mail atto_now;\nstatic int64_t atto_sequence;\n\n");
+    out.push_str("static void atto_receive(void) {\n    switch (atto_actors[atto_now.to].type) {\n");
     for &a in &types {
         let Some(receive) = p.actors[a].receive else { continue };
         if graph.throws(receive) {
@@ -1049,14 +1047,31 @@ fn emit_actors(p: &TProgram, graph: &Graph, functions: &[Emitted], started: &[bo
             args.push("0");
         }
         if graph.state(receive) {
-            args.push("atto_state[m.to]");
+            args.push("atto_work");
         }
-        args.extend(["m.value", "sequence"]);
+        args.extend(["atto_now.value", "atto_sequence"]);
         writeln!(out, "    case {a}:\n        {}({});\n        break;", fn_name(p, receive)?, args.join(", ")).unwrap();
     }
-    out.push_str("    default:\n        atto_unreachable();\n    }\n");
+    out.push_str("    default:\n        atto_unreachable();\n    }\n}\n\n");
+    out.push_str("/* Hand the oldest message to its actor. */\nstatic void atto_turn(void) {\n");
+    out.push_str("    atto_now = atto_mail_take();\n    atto_actor *actor = &atto_actors[atto_now.to];\n");
+    out.push_str("    if (actor->ended) {\n        ++actor->abandoned;\n        return;\n    }\n");
+    out.push_str("    atto_sequence = actor->received++;\n");
+    if fields > 0 {
+        writeln!(out, "    int64_t *state = atto_state[atto_now.to];").unwrap();
+        writeln!(out, "    for (int i = 0; i < {fields}; ++i) atto_work[i] = state[i];").unwrap();
+    }
+    if uses.allocates {
+        out.push_str("    atto_area area = {atto_turn_area, 0};\n    atto_area_swap(&area);\n");
+        writeln!(out, "    atto_heap_init({});", p.data.len()).unwrap();
+    }
+    out.push_str("    const int32_t panic = atto_attempt(atto_receive);\n");
     if uses.allocates {
         out.push_str("    /* State and mail hold only numbers, so nothing refers to the area now. */\n    atto_area_swap(&area);\n");
+    }
+    out.push_str("    if (panic) {\n        atto_actor_failed(atto_now.to, panic);\n        return;\n    }\n");
+    if fields > 0 {
+        writeln!(out, "    for (int i = 0; i < {fields}; ++i) state[i] = atto_work[i];").unwrap();
     }
     out.push_str("}\n\n");
     out.push_str("static void atto_send(uint32_t to, int64_t value) {\n");
@@ -1202,7 +1217,7 @@ fn emit_unit(p: &TProgram, library: Option<&Library>) -> R<String> {
     }
     // Actors handle the mail that is left. Not reached when main failed.
     if actors.is_some_and(|a| a.mail) {
-        out.push_str("    while (atto_queue_len) atto_turn();\n");
+        out.push_str("    while (atto_queue_len) atto_turn();\n    atto_actors_finish();\n");
     }
     writeln!(out, "    return {result};\n}}").unwrap();
     Ok(out)

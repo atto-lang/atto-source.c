@@ -1,0 +1,13 @@
+// A failed turn does not change what a panic in main does: it ends the program.
+define actor Scale as
+    receive(ActorMail<int> mail): void { stdio.println(mail.value * 4611686018427387904); return; }
+end
+pub fnc main(): int {
+    val a = spawn Scale();
+    a.send(2);
+    for (let int i = 0; i < 1024; i = i + 1) { a.send(0); }
+    stdio.println("one turn has failed");
+    let mut int n = 9223372036854775807;
+    n = n + 1;
+    return n;
+}
