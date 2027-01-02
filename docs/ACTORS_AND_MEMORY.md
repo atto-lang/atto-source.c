@@ -98,7 +98,7 @@ In the emitted C:
 - **After a restart** `on_start` does not run again. The actor goes on with its last good state, which has everything that `on_start` set. Nobody can tell the difference, because `on_start` has no other effect.
 - **When `on_start` fails,** the actor ends at once. The same values would fail in the same way again, so a restart can't help. Its messages are counted as abandoned.
 
-**An open conflict in the specification.** Chapter 18 (decided) says that a restarted actor begins with its last committed state. The older sample `conformance/actor-init/restart.atto` expects it to begin with its starting values: 42 instead of 46. This backend follows chapter 18, and `tests/corpus/actor_start_restart.atto` shows it.
+**Committed state after failure.** In `tests/corpus/actor_start_restart.atto`, a worker starts at 40, commits 44 and fails on the next turn. Its queued addition of 2 produces 46. The sibling case `actor_start_signed_siblings.atto` also forces an overflow after a state write, checks that the write rolls back and verifies that the other worker keeps its own signed inputs. Run both with `cargo build --locked && ONLY=actor_start_ node tests/parity.mjs`.
 
 ## Planned: strings and objects in state and messages
 

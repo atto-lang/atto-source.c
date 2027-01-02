@@ -70,6 +70,19 @@ try {
     let ref = await reference(readFileSync(wasm));
     let flags = [];
     if (ref.notExecuted) { console.log(`not executed ${name}: ${ref.notExecuted}`); notExecuted++; continue; }
+    // These two cases also pin the expected result independently of the
+    // shared frontend and its Wasm reference. Both must restore committed
+    // state, drop the failed turn and preserve the other actor's mailbox.
+    const startupTrace = {
+      actor_start_restart: '44\n46\n',
+      actor_start_signed_siblings: '-2\n42\n44\n-42\n-40\n46\n',
+    }[name];
+    if (startupTrace !== undefined &&
+        (ref.stdout !== startupTrace || ref.status !== 'ACTOR:0 PANIC:1 RESTARTED; RESULT:0')) {
+      console.log(`failed ${name}: unexpected startup recovery ${JSON.stringify(ref)}`);
+      failed++;
+      continue;
+    }
     if (dirname(src) === beyond) {
       const text = readFileSync(src, 'utf8');
       const want = (key, other) => JSON.parse(text.match(new RegExp(`^// ${key}: (.*)$`, 'm'))?.[1] ?? other);
