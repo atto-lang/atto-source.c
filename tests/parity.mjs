@@ -13,7 +13,7 @@
 //   STRICT=0    drop -pedantic-errors and -Werror (for compilers without them)
 //
 // Every compared case prints one line: `passed`, `failed` or `not executed`.
-import { readdirSync, readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { readdirSync, readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, dirname, basename } from 'node:path';
@@ -59,6 +59,34 @@ try {
   // `flags` line adds C compiler flags, to build with other limits.
   const corpus = join(root, 'tests', 'corpus'), beyond = join(root, 'tests', 'beyond');
   const cases = [corpus, beyond].flatMap((dir) => readdirSync(dir).filter(chosen).sort().map((f) => join(dir, f)));
+  // Exercise the pinned canonical guest fixtures through real namespace imports.
+  // Flat upstream units have unqualified calls in their append-style fixtures.
+  // Qualify those public function calls in generated test sources only.
+  const imported = new Set();
+  const fixtureManifest = readFileSync(join(root, 'tests/library/shared-fixtures.tsv'), 'utf8');
+  for (const row of fixtureManifest.trimEnd().split('\n').slice(1)) {
+    const [, fixture] = row.split('\t');
+    const prefix = 'tests/library/shared_guests/';
+    if (!fixture.startsWith(prefix)) continue;
+    const relative = fixture.slice(prefix.length);
+    const layer = relative.split('/')[0], unit = basename(relative, '.atto');
+    const name = `shared-import-${layer}-${unit}.atto`;
+    if (!chosen(name)) continue;
+    const canonical = readFileSync(join(root, 'library', relative), 'utf8');
+    let guest = readFileSync(join(root, fixture), 'utf8');
+    const declaredModule = canonical.match(/^define module ([A-Za-z_][A-Za-z_0-9]*) as\b/m)?.[1];
+    if (!declaredModule) {
+      const members = [...canonical.matchAll(/^pub fnc ([A-Za-z_][A-Za-z_0-9]*)\(/gm)].map((match) => match[1]);
+      if (members.length === 0) throw new Error(`no public functions: ${relative}`);
+      const calls = new RegExp(`(?<![\\w.])(${members.join('|')})(?=\\s*\\()`, 'g');
+      guest = guest.replace(calls, `${unit}.$1`);
+    }
+    const path = join(work, name);
+    const alias = declaredModule && declaredModule !== unit ? ` as ${declaredModule}` : '';
+    writeFileSync(path, `import namespace ${unit}${alias} from ${layer}.${unit};\n${guest}`);
+    cases.push(path);
+    imported.add(path);
+  }
   for (const src of cases) {
     const name = basename(src, '.atto');
     const c = join(work, `${name}.c`);
@@ -70,6 +98,11 @@ try {
     let ref = await reference(readFileSync(wasm));
     let flags = [];
     if (ref.notExecuted) { console.log(`not executed ${name}: ${ref.notExecuted}`); notExecuted++; continue; }
+    if (imported.has(src) && (ref.stdout !== '' || ref.status !== 'RESULT:42')) {
+      console.log(`failed ${name}: canonical guest expected RESULT:42, got ${JSON.stringify(ref)}`);
+      failed++;
+      continue;
+    }
     if (dirname(src) === beyond) {
       const text = readFileSync(src, 'utf8');
       const want = (key, other) => JSON.parse(text.match(new RegExp(`^// ${key}: (.*)$`, 'm'))?.[1] ?? other);

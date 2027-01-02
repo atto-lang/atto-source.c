@@ -9,6 +9,41 @@ permissions:
   contents: read
 
 jobs:
+  shared-source:
+    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@879c6b45309a144a115f7e81b001749b5c51248e
+    with:
+      tool_revision: 879c6b45309a144a115f7e81b001749b5c51248e
+      require_lock: true
+      compare_base: true
+  shared-interface-fixtures:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: atto-lang/atto-common-source
+          ref: 879c6b45309a144a115f7e81b001749b5c51248e
+          persist-credentials: false
+          path: common-source
+      - name: Verify shared C headers and guest fixtures against the trusted pin
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git -C common-source rev-parse HEAD)" = 879c6b45309a144a115f7e81b001749b5c51248e
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          while IFS=$'\t' read -r upstream output blob; do
+            [[ "$upstream" =~ ^(stdlib/core/|tests/fixtures/guests/)[a-z0-9_/]+[.]atto([.]h)?$ ]]
+            [[ "$output" =~ ^(library/core/|tests/library/shared_guests/)[a-z0-9_/]+[.]atto([.]h)?$ ]]
+            [[ "$blob" =~ ^[a-f0-9]{40}$ ]]
+            test -f "$output" && test ! -L "$output"
+            test "$(git -C common-source rev-parse "HEAD:$upstream")" = "$blob"
+            test "$(git hash-object --no-filters "$output")" = "$blob"
+          done < <(tail -n +2 tests/library/shared-fixtures.tsv)
   portable32:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

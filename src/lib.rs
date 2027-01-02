@@ -13,6 +13,7 @@
 //! * output is a pure function of the source (no hash maps, clocks, randomness).
 
 mod select_arms_v1;
+mod shared_library;
 
 use atto_compiler::ast::{BinOp, Type};
 use atto_compiler::check::{Import, PrintPiece, StrOp, TExpr, TFunc, TProgram, TStmt, TE};
@@ -20,7 +21,9 @@ use atto_compiler::lexer::Tok;
 use atto_compiler::{lexer, module_lower, Diagnostic, Pos};
 
 /// Parse and check one `.atto` source: the program the guest Wasm is made from.
-pub use atto_compiler::check_source;
+pub fn check_source(source: &str) -> R<TProgram> {
+    atto_compiler::check_source(&shared_library::link(source)?)
+}
 use std::fmt::Write;
 
 type R<T> = Result<T, Diagnostic>;
@@ -130,7 +133,7 @@ pub fn compile_library(source: &str, unit: &str, header: &str) -> R<String> {
 
 /// Reference guest Wasm from the same frontend, used by the parity harness.
 pub fn compile_reference_wasm(source: &str) -> R<Vec<u8>> {
-    atto_compiler::compile(source)
+    atto_compiler::compile(&shared_library::link(source)?)
 }
 
 fn cty(t: Type) -> R<&'static str> {
@@ -357,6 +360,7 @@ struct Uses {
     doubles: bool,
     strings: bool,
     objects: bool,
+    references_data: bool,
     /// Makes joined strings or objects, rather than only using them.
     allocates: bool,
 }
@@ -366,6 +370,7 @@ impl Uses {
         self.doubles |= other.doubles;
         self.strings |= other.strings;
         self.objects |= other.objects;
+        self.references_data |= other.references_data;
         self.allocates |= other.allocates;
     }
 
@@ -436,9 +441,12 @@ impl<'p> FnCx<'p> {
         })
     }
 
-    fn in_data(&self, offset: u32, len: u32) -> R<()> {
+    fn in_data(&mut self, offset: u32, len: u32) -> R<()> {
         match offset.checked_add(len) {
-            Some(end) if end as usize <= self.p.data.len() => Ok(()),
+            Some(end) if end as usize <= self.p.data.len() => {
+                self.uses.references_data = true;
+                Ok(())
+            },
             _ => Err(unsupported("a string literal outside the module data")),
         }
     }
@@ -902,7 +910,11 @@ fn function(p: &TProgram, graph: &Graph, i: usize, f: &TFunc) -> R<Emitted> {
     }
     for (j, t) in f.locals.iter().enumerate() {
         let c = cty(*t)?;
-        writeln!(out, "    {c} v{} = {};", j + f.params.len(), zero(c)).unwrap();
+        let slot = j + f.params.len();
+        writeln!(out, "    {c} v{slot} = {};", zero(c)).unwrap();
+        // The checked frontend can retain slots for erased branches and values.
+        // Mark the initialized slot as used without adding side effects to guest code.
+        writeln!(out, "    (void)v{slot};").unwrap();
     }
     cx.declare_temps(&mut out);
     out.push_str(&cx.body);
@@ -913,10 +925,10 @@ fn function(p: &TProgram, graph: &Graph, i: usize, f: &TFunc) -> R<Emitted> {
     Ok(Emitted { text: out, uses: cx.uses, calls: cx.calls, throws: cx.throws, state: cx.state, spawns: cx.spawns, sends: cx.sends, blocks: cx.blocks })
 }
 
-fn emit_library(p: &TProgram, graph: &Graph, functions: &[Emitted], library: &Library, mut out: String) -> R<String> {
+fn emit_library(p: &TProgram, graph: &Graph, functions: &[Emitted], reached: &[bool], library: &Library, mut out: String) -> R<String> {
     out.truncate(out.len() - 1);
     writeln!(out, "#include <stdbool.h>\n#include \"{}\"\n", library.header).unwrap();
-    let bodies = || p.funcs.iter().enumerate().filter(|(i, _)| *i != p.main as usize);
+    let bodies = || p.funcs.iter().enumerate().filter(|(i, _)| reached[*i]);
     for (i, _) in bodies() {
         writeln!(out, "{};", signature(p, graph, i)?).unwrap();
     }
@@ -1116,8 +1128,18 @@ fn emit_unit(p: &TProgram, library: Option<&Library>) -> R<String> {
     // Every function is checked above, but a program contains only those it can
     // reach: the frontend adds copy functions that are often unused, and C
     // compilers warn about unused static functions.
-    let mut reached = vec![library.is_some(); functions.len()];
-    let mut pending = vec![p.main];
+    let mut reached = vec![false; functions.len()];
+    let mut pending = if let Some(library) = library {
+        // A library is rooted at its C exports. Imported namespace members and
+        // private helpers are emitted only if those exports can call them.
+        library.exports.iter().map(|name| {
+            p.funcs.iter().position(|f| f.name == *name)
+                .map(|i| i as u32)
+                .ok_or_else(|| unsupported(format!("the library export {name}")))
+        }).collect::<R<Vec<_>>>()?
+    } else {
+        vec![p.main]
+    };
     // An actor type counts once something reachable starts it, and its receive
     // once something reachable sends.
     let mut started = vec![false; p.actors.len()];
@@ -1142,7 +1164,9 @@ fn emit_unit(p: &TProgram, library: Option<&Library>) -> R<String> {
         }
     }
     let mut uses = Uses::default();
-    for (_, Emitted { uses: u, .. }) in functions.iter().enumerate().filter(|(i, _)| reached[*i]) {
+    // A library retains its whole-unit admission policy even for checked
+    // helpers that are not emitted. Reachability only changes C linkage.
+    for (_, Emitted { uses: u, .. }) in functions.iter().enumerate().filter(|(i, _)| library.is_some() || reached[*i]) {
         uses.add(*u);
     }
     let actors = emit_actors(p, &graph, &functions, &started, mail)?;
@@ -1173,19 +1197,25 @@ fn emit_unit(p: &TProgram, library: Option<&Library>) -> R<String> {
         if uses.strings || uses.objects {
             return Err(unsupported("string or class values in a library unit"));
         }
-        return emit_library(p, &graph, &functions, l, out);
+        if reached[p.main as usize] {
+            return Err(unsupported("a call to the synthetic main in a library unit"));
+        }
+        return emit_library(p, &graph, &functions, &reached, l, out);
     }
-    // At least one byte so the array is valid C even without literals.
-    let data: Vec<String> = if p.data.is_empty() {
-        vec!["0".into()]
-    } else {
-        p.data.iter().map(|b| b.to_string()).collect()
-    };
-    writeln!(out, "static const unsigned char atto_data[{}] = {{", data.len()).unwrap();
-    for chunk in data.chunks(16) {
-        writeln!(out, "    {},", chunk.join(", ")).unwrap();
+    // Only reachable literal references need the array; empty literals still
+    // require one byte so the declaration is valid C.
+    if uses.references_data {
+        let data: Vec<String> = if p.data.is_empty() {
+            vec!["0".into()]
+        } else {
+            p.data.iter().map(|b| b.to_string()).collect()
+        };
+        writeln!(out, "static const unsigned char atto_data[{}] = {{", data.len()).unwrap();
+        for chunk in data.chunks(16) {
+            writeln!(out, "    {},", chunk.join(", ")).unwrap();
+        }
+        out.push_str("};\n\n");
     }
-    out.push_str("};\n\n");
 
     for i in (0..p.funcs.len()).filter(|i| reached[*i]) {
         writeln!(out, "{};", signature(p, &graph, i)?).unwrap();
