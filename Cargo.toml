@@ -15,7 +15,7 @@ path = "src/main.rs"
 [dependencies]
 # Shared checked frontend (lexer, parser, checker) from atto-source.llvm,
 # pinned to an exact commit so parity receipts name the frontend they used.
-atto-compiler-browser = { git = "https://github.com/atto-lang/atto-source.llvm", rev = "093288f04ef0db10ac2166eba651b8ac05a81504" }
+atto-compiler-browser = { git = "https://github.com/atto-lang/atto-source.llvm", rev = "2b1a051d9862d1615a5d620c26a91f43c78a9d53" }
 
 [features]
 native-session-v1 = []
