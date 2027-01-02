@@ -137,6 +137,75 @@ fn a_module_in_a_library_unit_stays_local() {
 }
 
 
+#[test]
+fn registered_namespaces_resolve_through_the_checked_frontend() {
+    let guest = "// UTF-8 comment: κοινό\r\nimport namespace byte_bounds as _Bytes from \"core.byte_bounds\";\r\n\
+                 import ns layout_policy as Layout from alloc.layout_policy;\r\n\
+                 import http_response_policy as Http from 'std.http_response_policy';\r\n\
+                 pub fnc main(): int {\n\
+                   if !_Bytes.byte_range_valid(8, 2, 6) do return 1; fi\n\
+                   if !Layout.valid_shape(1, 2, 3, 8, 8, 1) do return 2; fi\n\
+                   if !Http.http_status_success(200) do return 3; fi\n\
+                   return 42;\n\
+                 }";
+    assert!(atto_c::check_source(guest).is_ok());
+    assert!(atto_c::compile_reference_wasm(guest).is_ok());
+    let c = atto_c::compile_to_c(guest).unwrap();
+    let dir = scratch("shared-mixed-import");
+    std::fs::write(dir.0.join("guest.c"), c).unwrap();
+    let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime/atto_rt.c");
+    let built = cc(&dir.0, &["-O2", "guest.c", runtime.to_str().unwrap(), "-o", "guest"]);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let run = Command::new(dir.0.join("guest")).output().unwrap();
+    assert_eq!((run.status.code(), &run.stderr[..]), (Some(0), &b"RESULT:42\n"[..]));
+    assert!(run.stdout.is_empty());
+}
+
+#[test]
+fn registered_imports_preserve_guest_diagnostic_positions() {
+    let source = "// αβ\r\nimport namespace byte_bounds as B from 'core.byte_bounds';\r\n\
+                  pub fnc main(): int { return B.absent(1); }";
+    let error = atto_c::compile_to_c(source).unwrap_err();
+    assert_eq!(error.code, "E_UNBOUND");
+    assert_eq!(error.pos.line, 3);
+}
+
+#[test]
+fn registered_imports_reject_invalid_selectors_and_scopes() {
+    for source in [
+        "import namespace byte_bounds from core.unknown; pub fnc main():int{return 42;}",
+        "import namespace byte_bounds from alloc.byte_bounds; pub fnc main():int{return 42;}",
+        "import namespace wrong from core.byte_bounds; pub fnc main():int{return 42;}",
+        "import module byte_bounds from core.byte_bounds; pub fnc main():int{return 42;}",
+        "import fnc byte_u8_valid from core.byte_bounds; pub fnc main():int{return 42;}",
+        "import namespace byte_bounds from '../byte_bounds.atto'; pub fnc main():int{return 42;}",
+        "import namespace byte_bounds from core.byte_bounds; import namespace byte_bounds as B from core.byte_bounds; pub fnc main():int{return 42;}",
+        "import namespace byte_bounds as X from core.byte_bounds; import namespace byte_budget as X from core.byte_budget; pub fnc main():int{return 42;}",
+        "import namespace byte_bounds from core.byte_bounds; pub fnc main():int{if byte_u8_valid(1) do return 42; fi return 0;}",
+        "import namespace byte_bounds from core.byte_bounds; pub fnc main():int{if byte_bounds.absent(1) do return 42; fi return 0;}",
+        "import namespace layout_policy as Layout from alloc.layout_policy; pub fnc main():int{if Layout.power_of_two(1) do return 42; fi return 0;}",
+        "import namespace byte_bounds from core.byte_bounds; define module byte_bounds as pub fnc f():int{return 42;} end pub fnc main():int{return byte_bounds.f();}",
+        "import namespace byte_bounds from core.byte_bounds; pub fnc main():int{let int byte_bounds = 1; if byte_bounds.byte_u8_valid(1) do return 42; fi return 0;}",
+    ] {
+        assert!(atto_c::compile_to_c(source).is_err(), "{source}");
+        assert!(atto_c::compile_reference_wasm(source).is_err(), "{source}");
+    }
+}
+
+#[test]
+fn a_c_abi_unit_may_call_a_registered_pure_namespace() {
+    let unit = format!("import namespace byte_bounds as Bytes from core.byte_bounds;\n{UNIT}")
+        .replace("return a && b;", "return a && b && Bytes.byte_u8_valid(255);");
+    let dir = dir("shared-import-link", &unit, HEADER);
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let client = root.join("tests/library/client.c");
+    let runtime = root.join("runtime/atto_rt.c");
+    let built = cc(&dir.0, &["-I.", "-DATTO_RT_NO_MAIN", client.to_str().unwrap(), "unit.c", runtime.to_str().unwrap(), "-o", "client"]);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let run = Command::new(dir.0.join("client")).output().unwrap();
+    assert_eq!((run.status.code(), &run.stdout[..]), (Some(0), &b"ok\n"[..]));
+}
+
 const SHARED_UNITS: &[&str] = &[
     "alloc/bounds", "alloc/dense_index", "alloc/layout_policy", "alloc/policy/arena_lifecycle",
     "core/borrow_ranges", "core/byte_bounds", "core/byte_budget", "core/size_math", "core/unicode",

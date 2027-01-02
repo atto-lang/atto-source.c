@@ -13,6 +13,7 @@
 //! * output is a pure function of the source (no hash maps, clocks, randomness).
 
 mod select_arms_v1;
+mod shared_library;
 
 use atto_compiler::ast::{BinOp, Type};
 use atto_compiler::check::{Import, PrintPiece, StrOp, TExpr, TFunc, TProgram, TStmt, TE};
@@ -20,7 +21,9 @@ use atto_compiler::lexer::Tok;
 use atto_compiler::{lexer, module_lower, Diagnostic, Pos};
 
 /// Parse and check one `.atto` source: the program the guest Wasm is made from.
-pub use atto_compiler::check_source;
+pub fn check_source(source: &str) -> R<TProgram> {
+    atto_compiler::check_source(&shared_library::link(source)?)
+}
 use std::fmt::Write;
 
 type R<T> = Result<T, Diagnostic>;
@@ -130,7 +133,7 @@ pub fn compile_library(source: &str, unit: &str, header: &str) -> R<String> {
 
 /// Reference guest Wasm from the same frontend, used by the parity harness.
 pub fn compile_reference_wasm(source: &str) -> R<Vec<u8>> {
-    atto_compiler::compile(source)
+    atto_compiler::compile(&shared_library::link(source)?)
 }
 
 fn cty(t: Type) -> R<&'static str> {
@@ -922,10 +925,10 @@ fn function(p: &TProgram, graph: &Graph, i: usize, f: &TFunc) -> R<Emitted> {
     Ok(Emitted { text: out, uses: cx.uses, calls: cx.calls, throws: cx.throws, state: cx.state, spawns: cx.spawns, sends: cx.sends, blocks: cx.blocks })
 }
 
-fn emit_library(p: &TProgram, graph: &Graph, functions: &[Emitted], library: &Library, mut out: String) -> R<String> {
+fn emit_library(p: &TProgram, graph: &Graph, functions: &[Emitted], reached: &[bool], library: &Library, mut out: String) -> R<String> {
     out.truncate(out.len() - 1);
     writeln!(out, "#include <stdbool.h>\n#include \"{}\"\n", library.header).unwrap();
-    let bodies = || p.funcs.iter().enumerate().filter(|(i, _)| *i != p.main as usize);
+    let bodies = || p.funcs.iter().enumerate().filter(|(i, _)| reached[*i]);
     for (i, _) in bodies() {
         writeln!(out, "{};", signature(p, graph, i)?).unwrap();
     }
@@ -1125,8 +1128,18 @@ fn emit_unit(p: &TProgram, library: Option<&Library>) -> R<String> {
     // Every function is checked above, but a program contains only those it can
     // reach: the frontend adds copy functions that are often unused, and C
     // compilers warn about unused static functions.
-    let mut reached = vec![library.is_some(); functions.len()];
-    let mut pending = vec![p.main];
+    let mut reached = vec![false; functions.len()];
+    let mut pending = if let Some(library) = library {
+        // A library is rooted at its C exports. Imported namespace members and
+        // private helpers are emitted only if those exports can call them.
+        library.exports.iter().map(|name| {
+            p.funcs.iter().position(|f| f.name == *name)
+                .map(|i| i as u32)
+                .ok_or_else(|| unsupported(format!("the library export {name}")))
+        }).collect::<R<Vec<_>>>()?
+    } else {
+        vec![p.main]
+    };
     // An actor type counts once something reachable starts it, and its receive
     // once something reachable sends.
     let mut started = vec![false; p.actors.len()];
@@ -1151,7 +1164,9 @@ fn emit_unit(p: &TProgram, library: Option<&Library>) -> R<String> {
         }
     }
     let mut uses = Uses::default();
-    for (_, Emitted { uses: u, .. }) in functions.iter().enumerate().filter(|(i, _)| reached[*i]) {
+    // A library retains its whole-unit admission policy even for checked
+    // helpers that are not emitted. Reachability only changes C linkage.
+    for (_, Emitted { uses: u, .. }) in functions.iter().enumerate().filter(|(i, _)| library.is_some() || reached[*i]) {
         uses.add(*u);
     }
     let actors = emit_actors(p, &graph, &functions, &started, mail)?;
@@ -1182,7 +1197,10 @@ fn emit_unit(p: &TProgram, library: Option<&Library>) -> R<String> {
         if uses.strings || uses.objects {
             return Err(unsupported("string or class values in a library unit"));
         }
-        return emit_library(p, &graph, &functions, l, out);
+        if reached[p.main as usize] {
+            return Err(unsupported("a call to the synthetic main in a library unit"));
+        }
+        return emit_library(p, &graph, &functions, &reached, l, out);
     }
     // Only reachable literal references need the array; empty literals still
     // require one byte so the declaration is valid C.

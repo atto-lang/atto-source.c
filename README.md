@@ -20,7 +20,7 @@ AttoLang backend that lowers checked typed IR to portable C11, built by gcc, cla
 
 - **Lowered:** `int` (checked signed 64-bit), `bool`, `string` and `double` (IEEE binary64; the shared frontend only accepts the name `float` so far); functions and recursion; `if`/`else`; `while`, `for` and `loop` with `break`/`continue`; the ternary operator; comparisons; eager `,` and `|` condition combinators; `And`/`Or`/`Xor`; classes with fields, constructors, methods and `copy!`/`copy!!`; attached struct values (`type Point = struct { ... } with { ... }`) in the forms the shared frontend accepts; plain enums, `Option<int>`, `Result<int,string>` and `Option<Result<int,string>>` with postfix `?`; `match` with guards; `throw Error(...)` and `trap`; recursion up to 1,024 live calls; file-local modules with plain or dotted names (`define module foo.bar`); `/`, which always gives a double; string `+`, comparisons, `trim`, `starts_with`, `ends_with` and `contains_literal`; `Integer.div_trunc` by divisors the checker proves safe; `stdio.print`/`println` of all four types.
 - **Actors:** `spawn` and `send` from ordinary functions and from actors, with `int` and `bool` state and messages. State is reached only through `handle_state`. Each message's memory is freed once it has been handled. A panic in an actor undoes what that message did, including its sends, and restarts the actor from its last good state, up to 3 times in 10 seconds of processor time. See [docs/ACTORS_AND_MEMORY.md](docs/ACTORS_AND_MEMORY.md).
-- **Rejected with `E_C_UNSUPPORTED`:** generators, actors in library units, and every other import.
+- **Rejected with `E_C_UNSUPPORTED`:** generators, actors in C ABI library units, and unsupported host imports. Unsupported static library imports fail before emission.
 - **Rejected by the shared frontend**, so in every backend that uses it: enum variants with their own payload (`Run: int`), other `Option` and `Result` types, other types in actor state and messages, `ActorRef` in both, and actors that `throw`.
 - **Library units:** `--emit=c-library` compiles a file without `main` whose public functions use only `int` and `bool`. Units with string or class values are rejected for now, because joined strings and objects are never freed. See [Linking a unit from C](#linking-a-unit-from-c).
 - **Not yet:** `#line` mapping (the typed IR has no spans), supervisors, CompCert and embedded targets.
@@ -44,9 +44,26 @@ CC=tcc STRICT=0 OPT_LEVELS=-O0 node tests/parity.mjs
 
 Portable source in `library/` is pinned from [atto-common-source](https://github.com/atto-lang/atto-common-source) using `vendor/atto-stdlib/lock.json`. The initial selection ships thirteen allocation-free policy units: core borrow ranges, bounds, budgets, size arithmetic and Unicode; alloc interval, layout, dense-index and arena lifecycle policies; and std filesystem and HTTP response policies.
 
-The five core units have the canonical generated C headers beside their source. They can be compiled with the existing `--emit=c-library` entry point and linked into C applications. The other units are exercised as staged Atto programs using their upstream guest fixtures. Cross-file Atto imports and runtime allocator, filesystem or networking operations remain separate capabilities. The policy sources confer no resource authority.
+All thirteen units can also be used by a guest through registered static namespace imports. For example:
 
-`cargo test --test library` checks source fixture and header blob identities, executes all thirteen upstream guests through native C, and links a C client against the five core header ABIs. CI also compares copied headers and guest fixtures to the trusted common-source Git revision. To refresh the source lock, use common-source's `tools/atto-stdlib` sync command, refresh the listed fixture/header blobs from that same revision, and requalify the staged and linked guests.
+```atto
+import namespace byte_bounds as bytes from core.byte_bounds;
+import ns layout_policy from 'alloc.layout_policy';
+import fs_io_policy from "std.fs_io_policy";
+
+pub fnc main(): int {
+  if !bytes.byte_range_valid(8, 2, 6) do return 1; fi
+  if !layout_policy.valid_shape(1, 2, 3, 8, 8, 1) do return 2; fi
+  if fs_io_policy.fs_io_next_chunk(10, 4, 8) != 4 do return 3; fi
+  return 42;
+}
+```
+
+The leading namespace-from syntax accepts a single explicit binding per statement, optional `as` alias, and bare or quoted builtin selectors. The registry exposes the unit's public functions and resolves them through the shared module typechecker. The physical `alloc/policy/arena_lifecycle.atto` unit has the flat selector `alloc.arena_lifecycle`. Duplicate bindings and repeated imports of the same unit are rejected in this profile. Package, filesystem, network and typed selective imports remain unsupported. Each source is embedded at build time from the verified canonical bytes. Resource allocation, filesystem access and networking require separate runtime providers.
+
+The five core units have the canonical generated C headers beside their source. They can be compiled with the existing `--emit=c-library` entry point and linked into C applications. A C ABI unit can also call a registered pure namespace, and only its export-reachable helpers receive C linkage.
+
+`cargo test --test library` checks source fixture and header blob identities, executes all thirteen staged upstream guests through native C, and links a C client against the five core header ABIs. `ONLY=shared-import node tests/parity.mjs` executes the thirteen canonical guest fixtures again through actual namespace imports in both C and reference Wasm, requiring result 42 on each. CI also compares copied headers and guest fixtures to the trusted common-source Git revision. To refresh the source lock, use common-source's `tools/atto-stdlib` sync command, refresh the listed fixture/header blobs from that same revision, and requalify the staged and linked guests.
 
 ### Parity with LLVM native output
 
@@ -85,7 +102,7 @@ cc -std=c11 -Wmissing-prototypes -Werror -DATTO_RT_NO_MAIN -I runtime -I . \
   tests/library/client.c scale.c runtime/atto_rt.c -o client
 ```
 
-The generated C includes the header, so a C compiler rejects any signature the two compilers disagree on. The pinned frontend does not accept `define module` yet, so only file-scope units compile here. Rules are in [docs/C_CONTRACT.md](docs/C_CONTRACT.md#library-units).
+The generated C includes the header, so a C compiler rejects any signature the two compilers disagree on. The shared frontend accepts file-local modules as implementation details. Public C ABI functions are still file-scope declarations. Rules are in [docs/C_CONTRACT.md](docs/C_CONTRACT.md#library-units).
 
 ## Optional Linux native sessions
 
