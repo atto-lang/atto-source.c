@@ -7,7 +7,7 @@ define actor Joiner as
     let int turns = 0;
     receive(ActorMail<int> mail): void {
         let mut string s = "0123456789abcdef";
-        for (let int i = 0; i < 12; i = i + 1) { s = s + s; }
+        for (let int i = 0; i < 12; set i <- i + 1) { set s <- s + s; }
         if s.ends_with("0123456789abcdef") then
             self.handle_state(critical-write |t| -> { t.turns = t.turns + 1; });
         fi
@@ -17,7 +17,7 @@ define actor Joiner as
 end
 pub fnc main(): int {
     val a = spawn Joiner();
-    for (let int i = 0; i < 100; i = i + 1) { a.send(i); }
+    for (let int i = 0; i < 100; set i <- i + 1) { a.send(i); }
     stdio.println("main");
     return 0;
 }

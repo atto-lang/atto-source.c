@@ -27,7 +27,7 @@ fnc make(int n): int {
 pub fnc main(): int {
     let int step = 2;
     val a = spawn Worker() with { init { step = mark(step); seed = mark(mark(39) + 1); } };
-    step = 9;
+    set step <- 9;
     val b = spawn Worker() with { init { seed = 9223372036854775807; step = 0 - step; } };
     // A value that itself starts an actor with values.
     val c = spawn Worker() with { init { step = make(200); seed = make(7); } };

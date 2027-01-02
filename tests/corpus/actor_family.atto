@@ -25,7 +25,7 @@ define actor Parent as
             val f = spawn Flag();
             f.send(n > 3);
         fi
-        for (let int i = 0; i < 2; i = i + 1) { b.send(i); }
+        for (let int i = 0; i < 2; set i <- i + 1) { b.send(i); }
         stdio.print("parent "); stdio.println(self.handle_state(critical-write |s| -> { s.turns = s.turns + 1; return s.turns; }));
         return;
     }
