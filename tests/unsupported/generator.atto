@@ -3,6 +3,6 @@ fnc *gen count(int n): Generator<int> {
 }
 pub fnc main(): int {
     let mut int sum = 0;
-    for x in count(3) do sum = sum + x; done
+    for x in count(3) do set sum <- sum + x; done
     return sum;
 }

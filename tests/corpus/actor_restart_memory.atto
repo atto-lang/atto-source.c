@@ -4,7 +4,7 @@ define actor Joiner as
     state { let int turns = 0; }
     receive(ActorMail<int> mail): void {
         let mut string s = "0123456789abcdef";
-        for (let int i = 0; i < mail.value; i = i + 1) { s = s + s; }
+        for (let int i = 0; i < mail.value; set i <- i + 1) { set s <- s + s; }
         if mail.value == 2 then stdio.println(9223372036854775807 + mail.value); fi
         self.handle_state(critical-write |t| -> { t.turns = t.turns + 1; });
         if s.ends_with("def") then stdio.println(self.handle_state(critical-read |t| -> t.turns)); fi
@@ -16,9 +16,9 @@ pub fnc main(): int {
     let mut string mine = "main";
     // The first is handled at i = 1020. 40 runs out of memory, 2 overflows.
     a.send(3); a.send(40); a.send(2); a.send(5);
-    for (let int i = 0; i < 1030; i = i + 1) {
+    for (let int i = 0; i < 1030; set i <- i + 1) {
         a.send(0);
-        if i == 1022 then mine = mine + " still has this"; fi
+        if i == 1022 then set mine <- mine + " still has this"; fi
     }
     stdio.println(mine);
     return 0;

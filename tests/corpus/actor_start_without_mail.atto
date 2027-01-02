@@ -9,7 +9,7 @@ define actor Lone as
     on_start(): void {
         const data = self.take_init();
         let int n = 1;
-        while n < data.limit do n = n * 3; done
+        while n < data.limit do set n <- n * 3; done
         self.handle_state(critical-write |s| -> { if n > 2000 then s.n = n; s.on = true; else s.on = false; s.n = 0 - n; fi });
         return;
     }

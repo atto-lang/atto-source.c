@@ -32,6 +32,6 @@ pub fnc main(): int {
     stdio.println(say("a") + say("b") + say("c"));
     stdio.println(id("q") == "q" ? say("yes") : say("no"));
     let mut string line = "";
-    for (let int i = 0; i < 5; i = i + 1) { line = line + "ab"; stdio.println(line); }
+    for (let int i = 0; i < 5; set i <- i + 1) { set line <- line + "ab"; stdio.println(line); }
     return 0;
 }

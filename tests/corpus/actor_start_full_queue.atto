@@ -35,7 +35,7 @@ pub fnc main(): int {
     val b = spawn Bad() with { init { n = 9223372036854775807; } };
     w.send(5);
     let int i = 0;
-    while i < 1030 do q.send(i); i = i + 1; done
+    while i < 1030 do q.send(i); set i <- i + 1; done
     stdio.println("main");
     b.send(1);
     val late = spawn Worker() with { init { seed = 500; step = 0; } };

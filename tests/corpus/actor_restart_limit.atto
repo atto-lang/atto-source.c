@@ -15,7 +15,7 @@ end
 pub fnc main(): int {
     val a = spawn Fragile();
     val b = spawn Steady();
-    for (let int i = 4; i < 14; i = i + 1) { a.send(i); a.send(1); b.send(i * 100); }
+    for (let int i = 4; i < 14; set i <- i + 1) { a.send(i); a.send(1); b.send(i * 100); }
     stdio.println("main");
     return 0;
 }
