@@ -55,9 +55,15 @@ fn main() -> ExitCode {
         return machine_v1::run(&args);
     }
 
-    if args.first().map(String::as_str) == Some("--native-session-v1") {
+    if matches!(args.first().map(String::as_str), Some("--native-session-v1" | "--native-dep-v1")) {
         #[cfg(feature = "native-session-v1")]
-        if let Some(unit) = native_session::emit(&args[1..]) {
+        let unit = if args[0] == "--native-dep-v1" {
+            native_session::emit_buffer(&args[1..])
+        } else {
+            native_session::emit(&args[1..])
+        };
+        #[cfg(feature = "native-session-v1")]
+        if let Some(unit) = unit {
             return match std::io::stdout().lock().write_all(unit.as_bytes()) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(_) => ExitCode::from(2),
