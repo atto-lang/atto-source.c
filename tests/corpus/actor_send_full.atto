@@ -16,8 +16,8 @@ define actor Parent as
         let bool room = true;
         while i < mail.value, room do
             match child.send(i) over
-                on Ok(ack) -> { i = ack.sequence + 1; }
-                on Err(err) -> { stdio.print(err.code); stdio.print(" "); stdio.println(err.message); room = false; }
+                on Ok(ack) -> { set i <- ack.sequence + 1; }
+                on Err(err) -> { stdio.print(err.code); stdio.print(" "); stdio.println(err.message); set room <- false; }
             end
         done
         val rest = mail.value - i;

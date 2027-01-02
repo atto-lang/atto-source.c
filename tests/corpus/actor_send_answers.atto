@@ -29,8 +29,8 @@ pub fnc main(): int {
     let int sum = show(a.send(10)) + show(a.send(11)) + show(b.send(20));
     a.send(12);
     let mut kept = give(a, 13);
-    sum = sum + show(kept);
-    kept = s.send(sum > 3);
+    set sum <- sum + show(kept);
+    set kept <- s.send(sum > 3);
     if kept.is_ok() then stdio.println("kept"); fi
     stdio.println(s.send(false).is_err());
     stdio.println(give(b, 21).is_ok() ? "ok" : "refused");

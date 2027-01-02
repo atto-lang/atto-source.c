@@ -11,10 +11,10 @@ define actor Parent as
     receive(ActorMail<int> mail): void {
         val child = spawn Child();
         let int next = 0;
-        for let int i = 0; i < mail.value; i = i + 1 do
+        for let int i = 0; i < mail.value; set i <- i + 1 do
             match child.send(i * 10) over
-                on Ok(ack) -> { next = ack.sequence + 1; }
-                on Err(err) -> { next = 0 - err.code; }
+                on Ok(ack) -> { set next <- ack.sequence + 1; }
+                on Err(err) -> { set next <- 0 - err.code; }
             end
         done
         val again = child.send(mail.value).is_ok();

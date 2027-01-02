@@ -29,13 +29,13 @@ pub fnc main(): int {
     val unborn = spawn Unborn() with { init { n = 9223372036854775807; } };
     val quiet = spawn Quiet();
     show(unborn.send(1));
-    for let int i = 2; i < 8; i = i + 1 do show(bad.send(i)); done
+    for let int i = 2; i < 8; set i <- i + 1 do show(bad.send(i)); done
     // `main` handles the oldest messages when the queue is full. So this goes on
     // until the bad actor has ended, and is never refused itself.
     let int filled = 0;
     while filled < 1100 do
         if quiet.send(filled).is_err() then return 1; fi
-        filled = filled + 1;
+        set filled <- filled + 1;
     done
     show(bad.send(8));
     show(unborn.send(2));

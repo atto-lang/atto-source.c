@@ -10,7 +10,7 @@ end
 define actor Parent as
     receive(ActorMail<int> mail): void {
         val c = spawn Child();
-        for let int i = 0; i < 5; i = i + 1 do
+        for let int i = 0; i < 5; set i <- i + 1 do
             if c.send(i).is_err() then stdio.print("full at "); stdio.println(i); return; fi
         done
         return;
