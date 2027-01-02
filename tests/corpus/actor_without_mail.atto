@@ -1,6 +1,8 @@
 // Started but never sent to, and a sender that nothing calls.
 define actor Idle as
-    let int n = 1;
+    state {
+        let int n = 1;
+    }
     receive(ActorMail<int> mail): void { stdio.println(mail.value); return; }
 end
 fnc never(ActorRef<Idle> to): void { to.send(1); return; }

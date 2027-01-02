@@ -3,7 +3,9 @@
 // affected.
 define actor Product as
     init { int left; int right; }
-    let int value;
+    state {
+        let int value;
+    }
     on_start(): void {
         const data = self.take_init();
         self.handle_state(critical-write |s| -> { s.value = data.left * data.right; });
