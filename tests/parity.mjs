@@ -74,14 +74,16 @@ try {
     if (!chosen(name)) continue;
     const canonical = readFileSync(join(root, 'library', relative), 'utf8');
     let guest = readFileSync(join(root, fixture), 'utf8');
-    if (!/^define module /m.test(canonical)) {
+    const declaredModule = canonical.match(/^define module ([A-Za-z_][A-Za-z_0-9]*) as\b/m)?.[1];
+    if (!declaredModule) {
       const members = [...canonical.matchAll(/^pub fnc ([A-Za-z_][A-Za-z_0-9]*)\(/gm)].map((match) => match[1]);
       if (members.length === 0) throw new Error(`no public functions: ${relative}`);
       const calls = new RegExp(`(?<![\\w.])(${members.join('|')})(?=\\s*\\()`, 'g');
       guest = guest.replace(calls, `${unit}.$1`);
     }
     const path = join(work, name);
-    writeFileSync(path, `import namespace ${unit} from ${layer}.${unit};\n${guest}`);
+    const alias = declaredModule && declaredModule !== unit ? ` as ${declaredModule}` : '';
+    writeFileSync(path, `import namespace ${unit}${alias} from ${layer}.${unit};\n${guest}`);
     cases.push(path);
     imported.add(path);
   }

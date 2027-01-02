@@ -6,6 +6,11 @@ tests/fixtures/guests/alloc/policy/arena_lifecycle.atto	tests/library/shared_gue
 tests/fixtures/guests/borrow_ranges.atto	tests/library/shared_guests/core/borrow_ranges.atto	e374f8d5765658abefa3d9e1805efb46e9e40a7e
 tests/fixtures/guests/byte_bounds.atto	tests/library/shared_guests/core/byte_bounds.atto	f0fff33b4a75a0e94af3b2043a5814dcf683f6bb
 tests/fixtures/guests/byte_budget.atto	tests/library/shared_guests/core/byte_budget.atto	78e9562e4ae2f33da9761404dfb18fe53d502393
+tests/fixtures/guests/cell.atto	tests/library/shared_guests/core/cell.atto	c01546fdff453cad8537d77c4ff6a06c97ce0b24
+tests/fixtures/guests/hash.atto	tests/library/shared_guests/core/hash.atto	e90871a63657e6073c79a109763b4e0f00ef1b7f
+tests/fixtures/guests/identity.atto	tests/library/shared_guests/core/identity.atto	4e20c3697f1ec57b4abbde98ef66f7087105ef0e
+tests/fixtures/guests/math.atto	tests/library/shared_guests/core/math.atto	1b1edfa58b1887a944aaa17b5aa9630cfd363779
+tests/fixtures/guests/core/perf_ids.atto	tests/library/shared_guests/core/perf_ids.atto	301339d9501d5a2767d928467060ea1bae671466
 tests/fixtures/guests/size_math.atto	tests/library/shared_guests/core/size_math.atto	c2634cb0d229613cc9766c2135abfc0883f4b4de
 tests/fixtures/guests/unicode.atto	tests/library/shared_guests/core/unicode.atto	2314a4b49f8bebaebd44b5bd44a005a4ecac8f86
 tests/fixtures/guests/fs_api_policy.atto	tests/library/shared_guests/std/fs_api_policy.atto	cc870744ae53251a63d78b5ec0ce196aa46d5bd6

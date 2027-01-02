@@ -42,9 +42,9 @@ CC=tcc STRICT=0 OPT_LEVELS=-O0 node tests/parity.mjs
 
 ### Shared core, alloc and std sources
 
-Portable source in `library/` is pinned from [atto-common-source](https://github.com/atto-lang/atto-common-source) using `vendor/atto-stdlib/lock.json`. The initial selection ships thirteen allocation-free policy units: core borrow ranges, bounds, budgets, size arithmetic and Unicode; alloc interval, layout, dense-index and arena lifecycle policies; and std filesystem and HTTP response policies.
+Portable source in `library/` is pinned from [atto-common-source](https://github.com/atto-lang/atto-common-source) using `vendor/atto-stdlib/lock.json`. The selection ships eighteen allocation-free units: core borrow ranges, bounds, budgets, cell borrow policy, deterministic hashing, identity, integer comparisons, probe IDs, size arithmetic and Unicode; alloc interval, layout, dense-index and arena lifecycle policies; and std filesystem and HTTP response policies.
 
-All thirteen units can also be used by a guest through registered static namespace imports. For example:
+All eighteen units can also be used by a guest through registered static namespace imports. For example:
 
 ```atto
 import namespace byte_bounds as bytes from core.byte_bounds;
@@ -61,9 +61,9 @@ pub fnc main(): int {
 
 The leading namespace-from syntax accepts a single explicit binding per statement, optional `as` alias, and bare or quoted builtin selectors. The registry exposes the unit's public functions and resolves them through the shared module typechecker. The physical `alloc/policy/arena_lifecycle.atto` unit has the flat selector `alloc.arena_lifecycle`. Duplicate bindings and repeated imports of the same unit are rejected in this profile. Package, filesystem, network and typed selective imports remain unsupported. Each source is embedded at build time from the verified canonical bytes. Resource allocation, filesystem access and networking require separate runtime providers.
 
-The five core units have the canonical generated C headers beside their source. They can be compiled with the existing `--emit=c-library` entry point and linked into C applications. A C ABI unit can also call a registered pure namespace, and only its export-reachable helpers receive C linkage.
+Five core units have the canonical generated C headers beside their source. They can be compiled with the existing `--emit=c-library` entry point and linked into C applications. A C ABI unit can also call a registered pure namespace, and only its export-reachable helpers receive C linkage.
 
-`cargo test --test library` checks source fixture and header blob identities, executes all thirteen staged upstream guests through native C, and links a C client against the five core header ABIs. `ONLY=shared-import node tests/parity.mjs` executes the thirteen canonical guest fixtures again through actual namespace imports in both C and reference Wasm, requiring result 42 on each. CI also compares copied headers and guest fixtures to the trusted common-source Git revision. To refresh the source lock, use common-source's `tools/atto-stdlib` sync command, refresh the listed fixture/header blobs from that same revision, and requalify the staged and linked guests.
+`cargo test --test library` checks source fixture and header blob identities, executes all eighteen staged upstream guests through native C, and links a C client against the five core header ABIs. `ONLY=shared-import node tests/parity.mjs` executes the eighteen canonical guest fixtures again through actual namespace imports in both C and reference Wasm, requiring result 42 on each. CI also compares copied headers and guest fixtures to the trusted common-source Git revision. To refresh the source lock, use common-source's `tools/atto-stdlib` sync command, refresh the listed fixture/header blobs from that same revision, and requalify the staged and linked guests.
 
 ### Parity with LLVM native output
 

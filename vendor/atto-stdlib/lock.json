@@ -48,6 +48,36 @@
       "output_sha256": "95d81ce0f6afc2f8165d3a64c0683ace61e27be2492bbec0faa957f4889607e9"
     },
     {
+      "source": "stdlib/core/cell.atto",
+      "output": "library/core/cell.atto",
+      "source_sha256": "ad35ecf72ce0898cee0e406363281bd602c1fb788fb3c2fd579ee8f25420b1f4",
+      "output_sha256": "ad35ecf72ce0898cee0e406363281bd602c1fb788fb3c2fd579ee8f25420b1f4"
+    },
+    {
+      "source": "stdlib/core/hash.atto",
+      "output": "library/core/hash.atto",
+      "source_sha256": "8f1627965e1f1459d508efa041f8f9eb784419506bb8b31daf37d5bbcd22718c",
+      "output_sha256": "8f1627965e1f1459d508efa041f8f9eb784419506bb8b31daf37d5bbcd22718c"
+    },
+    {
+      "source": "stdlib/core/identity.atto",
+      "output": "library/core/identity.atto",
+      "source_sha256": "bed9da0b8cc8c9bee0e6e7fe302df1a1b2734699fd220f59af8a52ac67c18688",
+      "output_sha256": "bed9da0b8cc8c9bee0e6e7fe302df1a1b2734699fd220f59af8a52ac67c18688"
+    },
+    {
+      "source": "stdlib/core/math.atto",
+      "output": "library/core/math.atto",
+      "source_sha256": "43b5098ebd9e5ab9a9ec7fee47518852cbc4c50df7e15aee4cc39dc5ade35b8a",
+      "output_sha256": "43b5098ebd9e5ab9a9ec7fee47518852cbc4c50df7e15aee4cc39dc5ade35b8a"
+    },
+    {
+      "source": "stdlib/core/perf_ids.atto",
+      "output": "library/core/perf_ids.atto",
+      "source_sha256": "b5dc78d384ff747b35c38b512fba14a17ada610d85374ac0242797165c00ff8e",
+      "output_sha256": "b5dc78d384ff747b35c38b512fba14a17ada610d85374ac0242797165c00ff8e"
+    },
+    {
       "source": "stdlib/core/size_math.atto",
       "output": "library/core/size_math.atto",
       "source_sha256": "d180c7c46fa169a2954f49654730fcbfb62044a594e543e4ec33052391e606e5",

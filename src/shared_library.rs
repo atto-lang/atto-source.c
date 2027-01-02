@@ -28,6 +28,31 @@ const UNITS: &[Unit] = &[
         module: None,
     },
     Unit {
+        selector: "core.cell",
+        source: include_str!("../library/core/cell.atto"),
+        module: Some("cell"),
+    },
+    Unit {
+        selector: "core.hash",
+        source: include_str!("../library/core/hash.atto"),
+        module: Some("hash"),
+    },
+    Unit {
+        selector: "core.identity",
+        source: include_str!("../library/core/identity.atto"),
+        module: None,
+    },
+    Unit {
+        selector: "core.math",
+        source: include_str!("../library/core/math.atto"),
+        module: Some("math"),
+    },
+    Unit {
+        selector: "core.perf_ids",
+        source: include_str!("../library/core/perf_ids.atto"),
+        module: Some("PerfIds"),
+    },
+    Unit {
         selector: "core.size_math",
         source: include_str!("../library/core/size_math.atto"),
         module: None,

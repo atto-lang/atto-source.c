@@ -208,7 +208,8 @@ fn a_c_abi_unit_may_call_a_registered_pure_namespace() {
 
 const SHARED_UNITS: &[&str] = &[
     "alloc/bounds", "alloc/dense_index", "alloc/layout_policy", "alloc/policy/arena_lifecycle",
-    "core/borrow_ranges", "core/byte_bounds", "core/byte_budget", "core/size_math", "core/unicode",
+    "core/borrow_ranges", "core/byte_bounds", "core/byte_budget", "core/cell", "core/hash",
+    "core/identity", "core/math", "core/perf_ids", "core/size_math", "core/unicode",
     "std/fs_api_policy", "std/fs_io_policy", "std/fs_text_policy", "std/http_response_policy",
 ];
 const SHARED_HEADERS: &[&str] = &["borrow_ranges", "byte_bounds", "byte_budget", "size_math", "unicode"];
