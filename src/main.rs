@@ -8,6 +8,7 @@
 //! the C symbols declared in the generated header.
 //! `--emit=reference-wasm` writes the shared frontend's guest Wasm for the same
 //! source; the parity harness runs it as the reference result.
+//! `--pthreads=N` (1 to 256, default 4) is accepted in every form.
 use std::io::Write;
 use std::process::ExitCode;
 
@@ -15,6 +16,7 @@ use std::process::ExitCode;
 mod native_session;
 
 mod machine_v1;
+mod pthreads;
 
 fn library(args: &[String]) -> ExitCode {
     let (unit, header, input, output) = match args {
@@ -50,7 +52,15 @@ fn library(args: &[String]) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args = std::env::args_os().skip(1).collect();
+    if let Err(error) = pthreads::take(&mut args) {
+        eprintln!("{error}");
+        return ExitCode::from(2);
+    }
+    let mut args: Vec<String> = args
+        .into_iter()
+        .map(|arg| arg.into_string().expect("arguments are UTF-8"))
+        .collect();
     if args.first().is_some_and(|a| a == "--machine-v1") {
         return machine_v1::run(&args);
     }

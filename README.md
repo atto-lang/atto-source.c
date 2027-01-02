@@ -102,3 +102,9 @@ The pinned lexer validates the source before emitting a C11 guest. Link
 the matching LLVM native-deps/launch.c and use its buffer host contract,
 including the native lock, deadline and response frame checks. The default
 build rejects this entry. Run `sh tests/native-buffer.sh` in a hosted build.
+
+## Compiler threads
+
+`--pthreads=N` sets how many threads the compiler itself may use, from 1 to 256. The default is 4. It can stand anywhere before a `--`. The output is the same for every N, and a bad count stops with `E_PTHREADS` and exit status 2. It does not change how many threads the compiled program uses.
+
+This compiler does all its work on one thread today, so every N gives the same build time. It takes the option so that one command line works for every Atto compiler.
