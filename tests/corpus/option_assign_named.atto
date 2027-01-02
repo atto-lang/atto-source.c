@@ -1,0 +1,30 @@
+// `set a <- b` takes the whole Option or Result. Both names keep it, and a later
+// write to one does not change the other.
+fnc show(Option<int> o): void {
+    match o over
+        on Some(n) -> { stdio.print("Some "); stdio.println(n); }
+        on None -> { stdio.println("None"); }
+    end
+    return;
+}
+fnc half(int n): Result<int,string> { if n < 8 then return Err("too small"); fi return Ok(Integer.div_trunc(n, 2)); }
+fnc tell(Result<int,string> r): void {
+    match r over
+        on Ok(n) -> { stdio.print("Ok "); stdio.println(n); }
+        on Err(e) -> { stdio.print("Err "); stdio.println(e); }
+    end
+    return;
+}
+pub fnc main(): int {
+    let mut Option<int> a = None;
+    let mut Option<int> b = Some(5);
+    set a <- b;
+    show(a); show(b);
+    set b <- None;
+    show(a); show(b);
+    let mut r = half(8);
+    val small = half(7);
+    set r <- small;
+    tell(r); tell(small);
+    return 0;
+}

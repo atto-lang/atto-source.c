@@ -421,11 +421,7 @@ export function generate(seed, dialect) {
     if (k < 46) {
       const t = anyType();
       const targets = visible(t, true);
-      if (targets.length) {
-        const { name } = pick(targets), value = expr(t, 3).s;
-        // Not in the shared frontend yet: `set a <- b` with a named Option or Result.
-        if (!/^(Option|Result)</.test(t) || !visible(t).some((v) => value.includes(v.name))) return emit(`${assign(name, value)};`);
-      }
+      if (targets.length) return emit(`${assign(pick(targets).name, expr(t, 3).s)};`);
     }
     if (k < 62) { const t = anyType(); return declare(t, expr(t, 3).s, chance(0.7)); }
     if (k < 68) {
