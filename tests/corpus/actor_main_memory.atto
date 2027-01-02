@@ -1,7 +1,9 @@
 // A full queue runs turns in the middle of main. They join strings and make
 // Option values of their own, and main's must survive that.
 define actor Noise as
-    let int seen = 0;
+    state {
+        let int seen = 0;
+    }
     fnc some(int n): Option<int> { return Some(n); }
     receive(ActorMail<int> mail): void {
         val s = "turn " + "turn " + "turn " + "turn";

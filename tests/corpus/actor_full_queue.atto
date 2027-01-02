@@ -1,6 +1,8 @@
 // More messages than can wait: a send to a full queue first handles the oldest.
 define actor Sum as
-    let int total = 0;
+    state {
+        let int total = 0;
+    }
     receive(ActorMail<int> mail): void {
         val now = self.handle_state(critical-write |s| -> { s.total = s.total + mail.value; return s.total; });
         if mail.value > 2995 then stdio.println(now); fi

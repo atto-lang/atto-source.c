@@ -1,7 +1,9 @@
 // A turn that sends more than can wait fails with code 16, and nothing of it is
 // sent. Every place that the queue has can be used: 2,048 in all.
 define actor Count as
-    let int n = 0;
+    state {
+        let int n = 0;
+    }
     receive(ActorMail<int> mail): void {
         val n = self.handle_state(critical-write |s| -> { s.n = s.n + 1; return s.n; });
         if n == 1 || n > 2045 then stdio.println(n); fi

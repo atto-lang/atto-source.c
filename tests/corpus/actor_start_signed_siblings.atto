@@ -1,0 +1,35 @@
+// Two initialized siblings, one failed turn. The committed 44 must survive
+// the write to 45, and the second child's signed startup values stay private.
+// Main's two marker calls must occur once even if a worker is restarted.
+define actor Counter as
+    init { int seed; int step; }
+    state {
+        let int total;
+    }
+    on_start(): void {
+        const data = self.take_init();
+        self.handle_state(critical-write |s| -> { s.total = data.seed + data.step; });
+        return;
+    }
+    receive(ActorMail<int> mail): void {
+        self.handle_state(critical-write |s| -> { s.total = s.total + mail.value; });
+        if mail.value == 1 then
+            self.handle_state(critical-write |s| -> { s.total = s.total * 9223372036854775807; });
+        fi
+        stdio.println(self.handle_state(critical-read |s| -> s.total));
+        return;
+    }
+end
+fnc mark(int n): int { stdio.println(n); return n; }
+pub fnc main(): int {
+    let int step = -2;
+    val a = spawn Counter() with { init { step = mark(step); seed = mark(42); } };
+    set step <- 9;
+    val b = spawn Counter() with { init { seed = -50; step = step; } };
+    a.send(4);
+    b.send(-1);
+    a.send(1);
+    b.send(2);
+    a.send(2);
+    return 0;
+}

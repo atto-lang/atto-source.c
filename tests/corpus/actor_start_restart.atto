@@ -2,7 +2,9 @@
 // started with. Its starting values are not evaluated or taken again.
 define actor Counter as
     init { int seed; }
-    let int total;
+    state {
+        let int total;
+    }
     on_start(): void {
         const data = self.take_init();
         self.handle_state(critical-write |s| -> { s.total = data.seed; });
@@ -17,7 +19,7 @@ end
 pub fnc main(): int {
     let int seed = 40;
     val a = spawn Counter() with { init { seed = seed; } };
-    seed = 99;
+    set seed <- 99;
     a.send(4);
     a.send(9223372036854775807);
     a.send(2);

@@ -108,7 +108,9 @@ fn unsupported_constructs_fail_closed() {
 }
 
 const COUNTER: &str = "define actor Counter as
-    let int total = 0;
+    state {
+        let int total = 0;
+    }
     receive(ActorMail<int> mail): void {
         self.handle_state(critical-write |s| -> { s.total = s.total + mail.value; });
         return;
@@ -164,7 +166,9 @@ pub fnc main(): int { val p = spawn Parent(); p.send(1); return 0; }").unwrap();
 /// An actor with two starting values, and a main that gives them out of order.
 const STARTED: &str = "define actor Worker as
   init { int seed; int step; }
-  let int count;
+  state {
+      let int count;
+  }
   on_start(): void {
     const data = self.take_init();
     self.handle_state(critical-write |s| -> { s.count = data.seed + data.step; });
