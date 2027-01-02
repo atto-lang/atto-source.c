@@ -2,9 +2,7 @@
 // dropped, and the next actor in its place has only its own values.
 define actor Worker as
     init { int seed; int step; }
-    let int count;
-    let bool big;
-    let int seen = 100;
+    state { let int count; let bool big; let int seen = 100; }
     on_start(): void {
         const data = self.take_init();
         self.handle_state(critical-write |s| -> { s.count = data.seed + data.step; s.big = data.seed > 100; });
@@ -20,7 +18,7 @@ define actor Worker as
 end
 define actor Parent as
     init { int base; }
-    let int base;
+    state { let int base; }
     on_start(): void {
         const data = self.take_init();
         self.handle_state(critical-write |s| -> { s.base = data.base; });

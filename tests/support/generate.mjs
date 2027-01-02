@@ -519,7 +519,7 @@ export function generate(seed, dialect) {
     fields = Array.from({ length: 1 + below(4) }, (_, i) => ({ name: `f${i}`, type: scalar() }));
     lines.push(`define actor ${actor.name} as`);
     const late = chance(0.5) ? fields.filter(() => chance(0.6)) : [];
-    for (const f of fields) lines.push(`    let ${f.type} ${f.name}${late.includes(f) ? '' : ` = ${DEFAULTS[f.type]()}`};`);
+    lines.push(`    state { ${fields.map((f) => `let ${f.type} ${f.name}${late.includes(f) ? '' : ` = ${DEFAULTS[f.type]()}`};`).join(' ')} }`);
     if (late.length) {
       actor.values = below(4);
       defineStart(actor.values, late);

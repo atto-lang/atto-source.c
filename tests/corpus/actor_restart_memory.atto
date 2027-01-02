@@ -1,7 +1,7 @@
 // A turn that fails gives all its memory back, and one that fails while main is
 // still running leaves main's strings alone.
 define actor Joiner as
-    let int turns = 0;
+    state { let int turns = 0; }
     receive(ActorMail<int> mail): void {
         let mut string s = "0123456789abcdef";
         for (let int i = 0; i < mail.value; i = i + 1) { s = s + s; }
