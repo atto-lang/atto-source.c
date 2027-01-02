@@ -1,0 +1,42 @@
+// When main sends to a full queue, the oldest message is handled at once. Its
+// actor starts first, and so do all others that wait to start.
+define actor Worker as
+    init { int seed; int step; }
+    let int count;
+    let bool big;
+    let int seen = 100;
+    on_start(): void {
+        const data = self.take_init();
+        self.handle_state(critical-write |s| -> { s.count = data.seed + data.step; s.big = data.seed > 100; });
+        return;
+    }
+    receive(ActorMail<int> mail): void {
+        self.handle_state(critical-write |s| -> { s.count = s.count + mail.value; s.seen = s.seen + 1; });
+        stdio.print(self.handle_state(critical-read |s| -> s.count)); stdio.print(" ");
+        stdio.print(self.handle_state(critical-read |s| -> s.big)); stdio.print(" ");
+        stdio.println(self.handle_state(critical-read |s| -> s.seen));
+        return;
+    }
+end
+define actor Bad as
+    init { int n; }
+    let int n;
+    on_start(): void { const d = self.take_init(); self.handle_state(critical-write |s| -> { s.n = -d.n - 2; }); return; }
+    receive(ActorMail<int> mail): void { return; }
+end
+define actor Quiet as
+    receive(ActorMail<int> mail): void { if mail.sequence == 0 then stdio.println("first"); fi return; }
+end
+pub fnc main(): int {
+    val q = spawn Quiet();
+    val w = spawn Worker() with { init { seed = 1; step = 2; } };
+    val b = spawn Bad() with { init { n = 9223372036854775807; } };
+    w.send(5);
+    let int i = 0;
+    while i < 1030 do q.send(i); i = i + 1; done
+    stdio.println("main");
+    b.send(1);
+    val late = spawn Worker() with { init { seed = 500; step = 0; } };
+    late.send(1);
+    return 0;
+}

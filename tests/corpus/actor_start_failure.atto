@@ -1,0 +1,31 @@
+// An on_start that fails ends its actor: the same values would fail again. Its
+// messages are counted as abandoned. Other actors and main's result are not
+// affected.
+define actor Product as
+    init { int left; int right; }
+    let int value;
+    on_start(): void {
+        const data = self.take_init();
+        self.handle_state(critical-write |s| -> { s.value = data.left * data.right; });
+        return;
+    }
+    receive(ActorMail<int> mail): void {
+        stdio.println(self.handle_state(critical-read |s| -> s.value) + mail.value);
+        return;
+    }
+end
+define actor Maker as
+    receive(ActorMail<int> mail): void {
+        val p = spawn Product() with { init { left = mail.value; right = mail.value; } };
+        p.send(1);
+        stdio.print("made "); stdio.println(mail.value);
+        return;
+    }
+end
+pub fnc main(): int {
+    val a = spawn Product() with { init { left = 6; right = 7; } };
+    val b = spawn Product() with { init { left = 9223372036854775807; right = 2; } };
+    val m = spawn Maker();
+    b.send(1); a.send(0); m.send(5); m.send(4000000000); b.send(2); a.send(1);
+    return 3;
+}

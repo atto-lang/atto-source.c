@@ -8,6 +8,9 @@
 // counts, and a spawn gives the actor that it started the first time.
 //
 // What a failed message sent and started is dropped.
+//
+// An actor's on_start runs before the next message is handled, as a step of its
+// own. When it fails, the actor ends, because it would fail in the same way again.
 import { javaDouble } from './java_double.mjs';
 
 // As in runtime/atto_rt_actor.h: when `main` sends to a full queue, the oldest
@@ -38,9 +41,13 @@ export async function reference(wasmBytes) {
     run();
     running = before; // not after a failure: the caller reads its panic code
   };
-  const start = () => {
+  let put = []; // starting values for the next spawn
+  let unstarted = 0; // the first actor whose on_start has not run
+  const start = (init = []) => {
     let instance;
     const atto = {
+      actor_init_put: (value, index) => { put[index] = value; },
+      actor_init_get: (index) => init[index],
       print_i64: (n) => { print(n.toString()); },
       print_f64: (v) => { print(javaDouble(v)); },
       print_bool: (b) => { print(b ? 'true' : 'false'); },
@@ -50,9 +57,11 @@ export async function reference(wasmBytes) {
       },
       print_newline: () => { print('\n'); },
       actor_spawn: (type) => {
+        const values = put;
+        put = [];
         if (replay) return replay.shift();
         if (actors.length === MAX_ACTORS) throw new HostPanic(PANIC_HEAP);
-        const actor = { type, instance: start(), received: 0n, handled: [], restarts: 0, ended: false, abandoned: 0 };
+        const actor = { type, values, instance: start(values), received: 0n, handled: [], restarts: 0, ended: false, abandoned: 0 };
         enter(actor, () => actor.instance.exports.actor_init(type));
         spawned?.push(actors.length);
         return actors.push(actor) - 1;
@@ -70,7 +79,23 @@ export async function reference(wasmBytes) {
     instance = new WebAssembly.Instance(module, { atto });
     return instance;
   };
+  const onStart = (actor) => actor.instance.exports.actor_start?.(actor.type);
+  const startActors = () => {
+    for (; unstarted < actors.length; unstarted++) {
+      const actor = actors[unstarted], before = running;
+      try {
+        enter(actor, () => onStart(actor));
+      } catch (e) {
+        const code = panicCode(e);
+        if (!code) throw e;
+        actor.ended = true;
+        notices.push(`ACTOR:${unstarted} PANIC:${code} ENDED`);
+        running = before;
+      }
+    }
+  };
   const turn = () => {
+    startActors();
     const { to, value } = queue.shift();
     const actor = actors[to];
     if (actor.ended) { actor.abandoned++; return; }
@@ -89,10 +114,11 @@ export async function reference(wasmBytes) {
       actor.ended = actor.restarts++ === MAX_RESTARTS;
       notices.push(`ACTOR:${to} PANIC:${code} ${actor.ended ? 'ENDED' : 'RESTARTED'}`);
       if (!actor.ended) {
-        actor.instance = start();
+        actor.instance = start(actor.values);
         replay = [];
         enter(actor, () => {
           actor.instance.exports.actor_init(actor.type);
+          onStart(actor);
           for (const h of actor.handled) { replay = [...h.spawned]; receive(h.mail); }
         });
         replay = null;
@@ -112,7 +138,8 @@ export async function reference(wasmBytes) {
   };
   const ended = (status) => ({ stdout: out, status: [...notices, status].join('; ') });
 
-  const known = ['print_i64', 'print_f64', 'print_bool', 'print_str', 'print_newline', 'actor_spawn', 'actor_send'];
+  const known = ['print_i64', 'print_f64', 'print_bool', 'print_str', 'print_newline', 'actor_spawn', 'actor_send',
+    'actor_init_put', 'actor_init_get'];
   for (const { module: from, name } of WebAssembly.Module.imports(module)) {
     if (from !== 'atto' || !known.includes(name)) {
       return { notExecuted: `reference import ${from}.${name} unsupported by harness` };
@@ -123,6 +150,7 @@ export async function reference(wasmBytes) {
   try {
     const result = BigInt(main.exports.main() ?? 0);
     while (queue.length) turn();
+    startActors();
     actors.forEach((a, i) => { if (a.abandoned) notices.push(`ACTOR:${i} ABANDONED:${a.abandoned}`); });
     return ended(`RESULT:${result}`);
   } catch (e) {

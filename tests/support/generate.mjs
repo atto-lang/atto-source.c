@@ -443,7 +443,7 @@ export function generate(seed, dialect) {
     block(`${head}: ${f.ret}`, () => {
       // An actor starts only the kinds before it, so every message leads to an end.
       refs = actors.map((actor, i) => ({ name: `a${i}`, actor })).filter(() => f.name === 'main' || (fields && chance(0.4)));
-      for (const r of refs) emit(`val ${r.name} = spawn ${r.actor.name}();`);
+      for (const r of refs) emit(`val ${r.name} = spawn ${r.actor.name}()${startValues(r.actor)};`);
       if (!full && chance(0.4)) {
         for (let i = below(3); i >= 0; i--) declare('int', literal().s, true);
         loop(2, true);
@@ -483,6 +483,33 @@ export function generate(seed, dialect) {
     const next = chance(0.5) ? value : f.type === 'int' ? `s.${f.name} - ${value}` : `s.${f.name} == ${value}`;
     emit(`self.handle_state(critical-write |s| -> { s.${f.name} = ${next}; });`);
   };
+  // The starting values of a spawn, in any order.
+  const startValues = ({ values }) => {
+    if (!values) return chance(0.1) ? ' with { init { } }' : '';
+    const order = Array.from({ length: values }, (_, i) => i).sort(() => rand() - 0.5);
+    return ` with { init { ${order.map((i) => `v${i} = ${expr('int', 2).s};`).join(' ')} } }`;
+  };
+  // `on_start` may only compute values and set the fields that have none yet.
+  const defineStart = (values, late) => {
+    const known = [];
+    const number = (d) => {
+      if (d > 0 && chance(0.6)) return `(${number(d - 1)} ${pick(['+', '-', '*'])} ${number(d - 1)})`;
+      if (values && chance(0.7)) return `data.v${below(values)}`;
+      const set = known.filter((f) => f.type === 'int');
+      return set.length && chance(0.5) ? `s.${pick(set).name}` : literal().s;
+    };
+    const value = (t) => (t === 'int' ? number(2) : `${number(1)} ${pick(['<', '<=', '==', '!='])} ${number(1)}`);
+    if (values) lines.push(`    init { ${Array.from({ length: values }, (_, i) => `int v${i};`).join(' ')} }`);
+    lines.push('    on_start(): void {');
+    if (values) lines.push(`        ${pick(['const', 'val'])} data = self.take_init();`);
+    lines.push('        self.handle_state(critical-write |s| -> {');
+    for (const f of late) {
+      if (chance(0.25)) lines.push(`            if ${value('bool')} then s.${f.name} = ${value(f.type)}; else s.${f.name} = ${value(f.type)}; fi`);
+      else lines.push(`            s.${f.name} = ${value(f.type)};`);
+      known.push(f);
+    }
+    lines.push('        });', '        return;', '    }');
+  };
   // An actor can use nothing else in the file, so hide it meanwhile.
   const defineActor = () => {
     const hidden = [funcs.splice(0), classes.splice(0), { ...enums }];
@@ -491,7 +518,12 @@ export function generate(seed, dialect) {
     const actor = { name: `A${actors.length}`, mail: scalar() };
     fields = Array.from({ length: 1 + below(4) }, (_, i) => ({ name: `f${i}`, type: scalar() }));
     lines.push(`define actor ${actor.name} as`);
-    for (const f of fields) lines.push(`    let ${f.type} ${f.name} = ${DEFAULTS[f.type]()};`);
+    const late = chance(0.5) ? fields.filter(() => chance(0.6)) : [];
+    for (const f of fields) lines.push(`    let ${f.type} ${f.name}${late.includes(f) ? '' : ` = ${DEFAULTS[f.type]()}`};`);
+    if (late.length) {
+      actor.values = below(4);
+      defineStart(actor.values, late);
+    }
     for (let i = below(3); i > 0; i--) {
       const params = Array.from({ length: below(3) }, anyType);
       const m = { name: `self.m${i}`, params, ret: anyType(), recursive: chance(0.25) };

@@ -1,0 +1,22 @@
+// on_start runs in a program that never sends a message, too. Here the second
+// actor fails to start.
+define actor Lone as
+    init { int limit; }
+    let int n;
+    let bool on;
+    on_start(): void {
+        const data = self.take_init();
+        let int n = 1;
+        while n < data.limit do n = n * 3; done
+        self.handle_state(critical-write |s| -> { if n > 2000 then s.n = n; s.on = true; else s.on = false; s.n = 0 - n; fi });
+        return;
+    }
+    receive(ActorMail<int> mail): void { stdio.println(mail.value); return; }
+end
+pub fnc main(): int {
+    val a = spawn Lone() with { init { limit = 1000; } };
+    stdio.println("main");
+    val b = spawn Lone() with { init { limit = 9223372036854775807; } };
+    val c = spawn Lone() with { init { limit = 0; } };
+    return 0;
+}
