@@ -5,7 +5,8 @@
 // When a message fails, its actor restarts from the state it had before. The
 // guest cannot hand that state over, so the host makes a new instance and gives
 // it every message that succeeded so far again. Nothing it prints or sends then
-// counts, and a spawn gives the actor that it started the first time.
+// counts, and a spawn gives the actor that it started the first time, and a send
+// the same answer.
 //
 // What a failed message sent and started is dropped.
 //
@@ -14,9 +15,11 @@
 import { javaDouble } from './java_double.mjs';
 
 // As in runtime/atto_rt_actor.h: when `main` sends to a full queue, the oldest
-// messages are handled first. An actor has more places, and then its send panics.
+// messages are handled first. An actor has more places, and then its send is
+// refused, or panics if the program does not read the answer.
 // So does one spawn too many, in `main` as well.
 const MAIL_CAPACITY = 1024, TURN_MAIL_CAPACITY = 1024, PANIC_MAIL = 16;
+const SEND_FULL = -1n, SEND_TERMINATED = -3n;
 const MAX_ACTORS = 1024, PANIC_HEAP = 3;
 class HostPanic extends Error {
   constructor(code) { super(`panic ${code}`); this.code = code; }
@@ -31,7 +34,9 @@ export async function reference(wasmBytes) {
   const notices = []; // what the runtime reports about actors
   let out = '';
   let spawned = null; // actors that the running message has started; null in `main`
+  let answers = null; // what the running message's sends were told; null in `main`
   let replay = null; // while a message is given again: those it started the first time
+  let told = null; // and its answers
   const print = (text) => { if (!replay) out += text; };
   let running; // the instance whose code failed, if any
 
@@ -61,7 +66,7 @@ export async function reference(wasmBytes) {
         put = [];
         if (replay) return replay.shift();
         if (actors.length === MAX_ACTORS) throw new HostPanic(PANIC_HEAP);
-        const actor = { type, values, instance: start(values), received: 0n, handled: [], restarts: 0, ended: false, abandoned: 0 };
+        const actor = { type, values, instance: start(values), received: 0n, sent: 0n, handled: [], restarts: 0, ended: false, abandoned: 0 };
         enter(actor, () => actor.instance.exports.actor_init(type));
         spawned?.push(actors.length);
         return actors.push(actor) - 1;
@@ -74,6 +79,21 @@ export async function reference(wasmBytes) {
           while (queue.length >= MAIL_CAPACITY) turn();
         }
         queue.push({ to, value });
+        actors[to].sent++;
+      },
+      actor_send_result: (to, value) => {
+        if (replay) return told.shift();
+        const actor = actors[to];
+        if (!spawned) while (queue.length >= MAIL_CAPACITY && !actor.ended) turn();
+        let answer;
+        if (actor.ended) answer = SEND_TERMINATED;
+        else if (queue.length === MAIL_CAPACITY + TURN_MAIL_CAPACITY) answer = SEND_FULL;
+        else {
+          queue.push({ to, value });
+          answer = actor.sent++;
+        }
+        answers?.push(answer);
+        return answer;
       },
     };
     instance = new WebAssembly.Instance(module, { atto });
@@ -104,12 +124,13 @@ export async function reference(wasmBytes) {
     const before = running, waiting = queue.length, started = actors.length;
     try {
       spawned = [];
+      answers = [];
       enter(actor, () => receive(mail));
-      actor.handled.push({ mail, spawned });
+      actor.handled.push({ mail, spawned, answers });
     } catch (e) {
       const code = panicCode(e);
       if (!code) throw e;
-      queue.length = waiting;
+      while (queue.length > waiting) actors[queue.pop().to].sent--;
       actors.length = started;
       actor.ended = actor.restarts++ === MAX_RESTARTS;
       notices.push(`ACTOR:${to} PANIC:${code} ${actor.ended ? 'ENDED' : 'RESTARTED'}`);
@@ -119,13 +140,14 @@ export async function reference(wasmBytes) {
         enter(actor, () => {
           actor.instance.exports.actor_init(actor.type);
           onStart(actor);
-          for (const h of actor.handled) { replay = [...h.spawned]; receive(h.mail); }
+          for (const h of actor.handled) { replay = [...h.spawned]; told = [...h.answers]; receive(h.mail); }
         });
         replay = null;
       }
       running = before;
     } finally {
       spawned = null;
+      answers = null;
     }
   };
   // The code of the panic that stopped the running instance; 0 for a trap
@@ -138,7 +160,7 @@ export async function reference(wasmBytes) {
   };
   const ended = (status) => ({ stdout: out, status: [...notices, status].join('; ') });
 
-  const known = ['print_i64', 'print_f64', 'print_bool', 'print_str', 'print_newline', 'actor_spawn', 'actor_send',
+  const known = ['print_i64', 'print_f64', 'print_bool', 'print_str', 'print_newline', 'actor_spawn', 'actor_send', 'actor_send_result',
     'actor_init_put', 'actor_init_get'];
   for (const { module: from, name } of WebAssembly.Module.imports(module)) {
     if (from !== 'atto' || !known.includes(name)) {

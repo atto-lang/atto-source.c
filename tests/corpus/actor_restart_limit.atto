@@ -1,7 +1,7 @@
 // Three restarts, then the next failure ends the actor. What it still had
 // waiting is counted as abandoned, and the other actor goes on.
 define actor Fragile as
-    let int handled = 0;
+    state { let int handled = 0; }
     receive(ActorMail<int> mail): void {
         val checked = 9223372036854775800 + mail.value;
         self.handle_state(critical-write |s| -> { s.handled = s.handled + 1; });

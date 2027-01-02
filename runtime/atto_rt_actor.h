@@ -25,12 +25,13 @@
 #define ATTO_MAX_ACTORS 1024
 #endif
 /* Messages that can wait when `main` sends. With so many, `send` first handles
- * the oldest ones, so no message is lost and none is refused. */
+ * the oldest ones, so no message is lost and none is refused as FULL. */
 #ifndef ATTO_MAIL_CAPACITY
 #define ATTO_MAIL_CAPACITY 1024
 #endif
 /* More places, which only actors can use. An actor cannot wait for a message to
- * be handled, so when these are full too, its send panics with ATTO_PANIC_MAIL. */
+ * be handled. When these are full too, its send is refused as FULL, or panics
+ * with ATTO_PANIC_MAIL if the program ignores what `send` returns. */
 #ifndef ATTO_TURN_MAIL_CAPACITY
 #define ATTO_TURN_MAIL_CAPACITY 1024
 #endif
@@ -57,6 +58,7 @@ typedef struct atto_actor {
     uint32_t type;
     int32_t ended;     /* failed too often, or to start: handles no more messages */
     int64_t received;  /* messages so far: the next one's sequence number */
+    int64_t sent;      /* the same, with those that still wait */
     int64_t abandoned; /* messages that reached it after it ended */
     uint32_t restarts; /* kept in `restarted`, at most ATTO_MAX_RESTARTS */
     uint32_t oldest;   /* place of the oldest one */
@@ -80,12 +82,27 @@ static inline uint32_t atto_actor_new(uint32_t type) {
     return atto_actor_count++;
 }
 
-/* Only when the queue has room. */
-static inline void atto_mail_put(uint32_t to, int64_t value) {
+/* Minus the codes of a SendError. CLOSED, 2, does not happen here: nothing stops
+ * an actor but its own failures. */
+#define ATTO_SEND_FULL (-1)
+#define ATTO_SEND_TERMINATED (-3)
+
+/* Only when the queue has room. Returns the message's sequence number, unless
+ * the actor has ended. */
+static inline int64_t atto_mail_put(uint32_t to, int64_t value) {
     atto_mail *m = &atto_queue[(atto_queue_first + atto_queue_len) % ATTO_QUEUE_PLACES];
     m->to = to;
     m->value = value;
     ++atto_queue_len;
+    return atto_actors[to].sent++;
+}
+
+/* Take back the newest messages, until `waiting` are left. */
+static inline void atto_mail_cut(uint32_t waiting) {
+    while (atto_queue_len > waiting) {
+        --atto_queue_len;
+        --atto_actors[atto_queue[(atto_queue_first + atto_queue_len) % ATTO_QUEUE_PLACES].to].sent;
+    }
 }
 
 /* Only when the queue holds a message. */

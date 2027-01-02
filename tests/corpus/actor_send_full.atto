@@ -1,0 +1,34 @@
+// An actor whose message finds no place is told so, and its turn goes on. It can
+// keep the rest for later. Without reading the answer the turn would fail.
+define actor Child as
+    state { let int sum = 0; }
+    receive(ActorMail<int> mail): void {
+        self.handle_state(critical-write |s| -> { s.sum = s.sum + mail.value; });
+        if (mail.sequence == 999) | (mail.sequence == 1999) then stdio.println(self.handle_state(critical-read |s| -> s.sum)); fi
+        return;
+    }
+end
+define actor Parent as
+    state { let int left = 0; }
+    receive(ActorMail<int> mail): void {
+        val child = spawn Child();
+        let int i = 0;
+        let bool room = true;
+        while i < mail.value, room do
+            match child.send(i) over
+                on Ok(ack) -> { set i <- ack.sequence + 1; }
+                on Err(err) -> { stdio.print(err.code); stdio.print(" "); stdio.println(err.message); set room <- false; }
+            end
+        done
+        val rest = mail.value - i;
+        self.handle_state(critical-write |s| -> { s.left = s.left + rest; });
+        stdio.print("left "); stdio.println(self.handle_state(critical-read |s| -> s.left));
+        if mail.value == 2500 then child.send(0); fi
+        return;
+    }
+end
+pub fnc main(): int {
+    val p = spawn Parent();
+    p.send(3000); p.send(10); p.send(2500); p.send(2049); p.send(5);
+    return 0;
+}

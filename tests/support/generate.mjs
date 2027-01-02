@@ -248,6 +248,8 @@ export function generate(seed, dialect) {
     indent--;
     emit('}');
   };
+  // A variable takes a new value with `set a <- b`, a field with `a.b = c`.
+  const assign = (name, value) => (name.includes('.') ? `${name} = ${value}` : `set ${name} <- ${value}`);
   const declare = (t, value, writable) => {
     const old = full && chance(0.08) ? visible(t).filter((v) => v.depth < indent && !v.name.includes('.')) : [];
     const name = old.length ? pick(old).name : fresh({ int: 'n', bool: 'b', float: 'x', string: 's' }[t] ?? (enums[t] ? 'e' : 'r'));
@@ -356,13 +358,13 @@ export function generate(seed, dialect) {
     // to its end, so a wrong `break` or `continue` can't go unseen.
     const total = fresh('t');
     emit(`let ${full && chance(0.5) ? 'mut' : 'int'} ${total} = 0;`);
-    const add = () => emit(`${total} = ${total} * 3 + ${i};`);
+    const add = () => emit(`${assign(total, `${total} * 3 + ${i}`)};`);
     const outer = [mult, loopDepth];
     const enter = () => { mult *= bound + 1; loopDepth++; };
     const counter = () => vars.push({ name: i, type: 'int', writable: false, depth: indent });
     const kind = pick(full ? ['for', 'while', 'loop'] : first ? ['loop'] : ['for']);
     if (kind === 'for') {
-      block(`for (let ${full && chance(0.5) ? 'mut' : 'int'} ${i} = 0; ${i} < ${bound}; ${i} = ${i} + 1)`, () => {
+      block(`for (let ${full && chance(0.5) ? 'mut' : 'int'} ${i} = 0; ${i} < ${bound}; ${assign(i, `${i} + 1`)})`, () => {
         enter(); counter(); some(1 + below(3), d - 1); add();
       });
     } else {
@@ -371,7 +373,7 @@ export function generate(seed, dialect) {
       block(kind === 'while' ? `while ${i} < ${bound}` : 'loop', () => {
         enter();
         // The counter moves before anything can `continue`.
-        emit(`${i} = ${i} + 1;`);
+        emit(`${assign(i, `${i} + 1`)};`);
         if (kind === 'loop') emit(`if ${i} > ${bound} { break; }`);
         pure = !full;
         some(1 + below(3), d - 1);
@@ -394,12 +396,23 @@ export function generate(seed, dialect) {
     if (pure) {
       if (d > 0 && chance(0.4)) return branch(d);
       const targets = visible('int', true).filter((v) => v.depth === 1);
-      return emit(targets.length ? `${pick(targets).name} = ${expr('int', 3).s};` : 'if false { break; }');
+      return emit(targets.length ? `${assign(pick(targets).name, expr('int', 3).s)};` : 'if false { break; }');
     }
     if (fields && chance(0.25)) return writeState();
     if (refs.length && chance(0.3)) {
       const to = pick(refs.filter((r) => r.actor.cost * mult + cost < BUDGET * 4));
-      if (to) { cost += to.actor.cost * mult; return emit(`${to.name}.send(${expr(to.actor.mail, 2).s});`); }
+      if (to) {
+        cost += (to.actor.cost + 1) * mult;
+        const send = `${to.name}.send(${expr(to.actor.mail, 2).s})`;
+        if (chance(0.5)) return emit(`${send};`);
+        if (chance(0.3)) return emit(`stdio.println(${send}.${pick(['is_ok', 'is_err'])}());`);
+        const answer = fresh('r'), ack = fresh('p'), err = fresh('p');
+        emit(`val ${answer} = ${send};`);
+        emit(`match ${answer} over`);
+        emit(`    on Ok(${ack}) -> { stdio.println(${ack}.sequence); }`);
+        emit(`    on Err(${err}) -> { stdio.println(${err}.code); stdio.println(${err}.message); }`);
+        return emit('end');
+      }
     }
     if (classes.length && chance(0.15)) return declareObject();
     if (full && d > 0 && chance(0.12)) return match(d);
@@ -408,7 +421,11 @@ export function generate(seed, dialect) {
     if (k < 46) {
       const t = anyType();
       const targets = visible(t, true);
-      if (targets.length) return emit(`${pick(targets).name} = ${expr(t, 3).s};`);
+      if (targets.length) {
+        const { name } = pick(targets), value = expr(t, 3).s;
+        // Not in the shared frontend yet: `set a <- b` with a named Option or Result.
+        if (!/^(Option|Result)</.test(t) || !visible(t).some((v) => value.includes(v.name))) return emit(`${assign(name, value)};`);
+      }
     }
     if (k < 62) { const t = anyType(); return declare(t, expr(t, 3).s, chance(0.7)); }
     if (k < 68) {
@@ -519,7 +536,9 @@ export function generate(seed, dialect) {
     fields = Array.from({ length: 1 + below(4) }, (_, i) => ({ name: `f${i}`, type: scalar() }));
     lines.push(`define actor ${actor.name} as`);
     const late = chance(0.5) ? fields.filter(() => chance(0.6)) : [];
-    for (const f of fields) lines.push(`    let ${f.type} ${f.name}${late.includes(f) ? '' : ` = ${DEFAULTS[f.type]()}`};`);
+    lines.push('    state {');
+    for (const f of fields) lines.push(`        let ${f.type} ${f.name}${late.includes(f) ? '' : ` = ${DEFAULTS[f.type]()}`};`);
+    lines.push('    }');
     if (late.length) {
       actor.values = below(4);
       defineStart(actor.values, late);

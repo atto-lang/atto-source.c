@@ -1,7 +1,7 @@
 // Actors start others, keep the reference for the rest of the turn and send to
 // them. Mail goes to the end of the one queue when the turn ends.
 define actor Child as
-    let int seen = 0;
+    state { let int seen = 0; }
     receive(ActorMail<int> mail): void {
         val seen = self.handle_state(critical-write |s| -> { s.seen = s.seen + 1; return s.seen; });
         stdio.print("child "); stdio.print(mail.value); stdio.print(" #"); stdio.println(seen);
@@ -12,7 +12,7 @@ define actor Flag as
     receive(ActorMail<bool> mail): void { stdio.println(mail.value); return; }
 end
 define actor Parent as
-    let int turns = 0;
+    state { let int turns = 0; }
     fnc tell(ActorRef<Child> to, int n): int { to.send(n); return n + 1; }
     fnc fresh(): ActorRef<Child> { return spawn Child(); }
     receive(ActorMail<int> mail): void {

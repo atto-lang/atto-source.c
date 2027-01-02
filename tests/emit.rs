@@ -108,7 +108,7 @@ fn unsupported_constructs_fail_closed() {
 }
 
 const COUNTER: &str = "define actor Counter as
-    let int total = 0;
+    state { let int total = 0; }
     receive(ActorMail<int> mail): void {
         self.handle_state(critical-write |s| -> { s.total = s.total + mail.value; });
         return;
@@ -154,7 +154,7 @@ pub fnc main(): int { val p = spawn Parent(); p.send(1); return 0; }").unwrap();
     let turn = body("atto_turn(void) {");
     let at = |text: &str| turn.find(text).unwrap_or_else(|| panic!("{text} not in {turn}"));
     assert!(at("waiting = atto_queue_len, started = atto_actor_count") < at("atto_attempt(atto_receive)"), "{turn}");
-    assert!(at("if (panic)") < at("atto_queue_len = waiting") && at("if (panic)") < at("atto_actor_count = started"), "{turn}");
+    assert!(at("if (panic)") < at("atto_mail_cut(waiting)") && at("if (panic)") < at("atto_actor_count = started"), "{turn}");
     // No turn starts inside a turn.
     let send = body("atto_send(uint32_t to, int64_t value) {");
     let (inside, outside) = send.split_once("} else {").expect(send);
@@ -164,7 +164,7 @@ pub fnc main(): int { val p = spawn Parent(); p.send(1); return 0; }").unwrap();
 /// An actor with two starting values, and a main that gives them out of order.
 const STARTED: &str = "define actor Worker as
   init { int seed; int step; }
-  let int count;
+  state { let int count; }
   on_start(): void {
     const data = self.take_init();
     self.handle_state(critical-write |s| -> { s.count = data.seed + data.step; });
@@ -199,6 +199,19 @@ fn every_actor_starts_before_the_next_message_and_before_the_end() {
 fn actors_without_on_start_are_emitted_as_before() {
     let c = atto_c::compile_to_c(&format!("{COUNTER}pub fnc main(): int {{ val a = spawn Counter(); a.send(1); return 0; }}")).unwrap();
     assert!(c.contains("atto_spawn(uint32_t type) {") && !c.contains("atto_init") && !c.contains("atto_start_actors"), "{c}");
+}
+
+#[test]
+fn only_a_program_that_reads_the_answer_of_a_send_asks_for_one() {
+    let with = |body: &str| atto_c::compile_to_c(&format!("{COUNTER}pub fnc main(): int {{ val a = spawn Counter(); {body} return 0; }}")).unwrap();
+    let ignores = with("a.send(1);");
+    assert!(ignores.contains("atto_send(uint32_t to") && !ignores.contains("atto_send_result"), "{ignores}");
+    let reads = with("if a.send(1).is_err() then return 1; fi");
+    assert!(reads.contains("atto_send_result(uint32_t to") && !reads.contains("atto_send(uint32_t to"), "{reads}");
+    // `main` never gets FULL, and a refusal must come before the message is queued.
+    let send = reads.split("atto_send_result(uint32_t to, int64_t value) {").nth(1).and_then(|t| t.split("\n}\n").next()).expect(&reads);
+    let at = |text: &str| send.find(text).unwrap_or_else(|| panic!("{text} not in {send}"));
+    assert!(at("atto_turn()") < at("ATTO_SEND_TERMINATED") && at("ATTO_SEND_TERMINATED") < at("ATTO_SEND_FULL") && at("ATTO_SEND_FULL") < at("atto_mail_put"), "{send}");
 }
 
 #[test]

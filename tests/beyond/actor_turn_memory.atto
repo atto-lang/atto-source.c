@@ -4,7 +4,7 @@
 // status: "RESULT:0"
 // reference: "ACTOR:0 PANIC:3 RESTARTED; ACTOR:0 PANIC:3 RESTARTED; ACTOR:0 PANIC:3 RESTARTED; ACTOR:0 PANIC:3 ENDED; ACTOR:0 ABANDONED:88; RESULT:0"
 define actor Joiner as
-    let int turns = 0;
+    state { let int turns = 0; }
     receive(ActorMail<int> mail): void {
         let mut string s = "0123456789abcdef";
         for (let int i = 0; i < 12; set i <- i + 1) { set s <- s + s; }

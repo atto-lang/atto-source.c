@@ -2,8 +2,10 @@
 // actor fails to start.
 define actor Lone as
     init { int limit; }
-    let int n;
-    let bool on;
+    state {
+        let int n;
+        let bool on;
+    }
     on_start(): void {
         const data = self.take_init();
         let int n = 1;

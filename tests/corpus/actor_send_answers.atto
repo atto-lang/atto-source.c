@@ -1,0 +1,40 @@
+// What `send` returns: the message's sequence number, or why it was refused. It
+// can be matched, asked, kept, passed on and ignored.
+define actor Worker as
+    receive(ActorMail<int> mail): void { stdio.print(mail.sequence); stdio.print(" "); stdio.println(mail.value); return; }
+end
+define actor Switch as
+    receive(ActorMail<bool> mail): void { stdio.print(mail.sequence); stdio.print(" "); stdio.println(mail.value); return; }
+end
+fnc mark(int n): int { stdio.print("mark "); stdio.println(n); return n; }
+fnc give(ActorRef<Worker> to, int n): Result<Ack, SendError> { return to.send(mark(n)); }
+fnc place(Ack ack): int { return ack.sequence; }
+fnc show(Result<Ack, SendError> result): int {
+    match result over
+        on Ok(ack) -> { stdio.print("accepted "); stdio.println(place(ack)); return place(ack); }
+        on Err(err) -> { stdio.print(err.code); stdio.print(" "); stdio.println(err.message); return 0 - err.code; }
+    end
+}
+fnc late(ActorRef<Worker> to): string {
+    match to.send(50) over
+        on Ok(ack) when ack.sequence > 100 -> { return "later"; }
+        on Ok(_) -> { return "soon"; }
+        on _ -> { return "never"; }
+    end
+}
+pub fnc main(): int {
+    val a = spawn Worker();
+    val b = spawn Worker();
+    val s = spawn Switch();
+    let int sum = show(a.send(10)) + show(a.send(11)) + show(b.send(20));
+    a.send(12);
+    let mut kept = give(a, 13);
+    set sum <- sum + show(kept);
+    set kept <- s.send(sum > 3);
+    if kept.is_ok() then stdio.println("kept"); fi
+    stdio.println(s.send(false).is_err());
+    stdio.println(give(b, 21).is_ok() ? "ok" : "refused");
+    stdio.println(late(a));
+    show(kept);
+    return sum;
+}
