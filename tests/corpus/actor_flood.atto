@@ -1,0 +1,33 @@
+// `main` sends more than can wait, to an actor that passes each message on
+// twice. Its own sends use the places that `main` cannot fill.
+define actor Sum as
+    let int total = 0;
+    receive(ActorMail<int> mail): void {
+        val total = self.handle_state(critical-write |s| -> { s.total = s.total + mail.value; return s.total; });
+        if mail.value < 2 || mail.value > 2998 then stdio.println(total); fi
+        return;
+    }
+end
+define actor Twice as
+    receive(ActorMail<int> mail): void {
+        val a = spawn Sum();
+        a.send(mail.value); a.send(mail.value);
+        return;
+    }
+end
+define actor Busy as
+    let int n = 0;
+    receive(ActorMail<int> mail): void {
+        self.handle_state(critical-write |s| -> { s.n = s.n + mail.value; });
+        if mail.sequence == 2999 then stdio.println(self.handle_state(critical-read |s| -> s.n)); fi
+        return;
+    }
+end
+pub fnc main(): int {
+    val t = spawn Twice();
+    val b = spawn Busy();
+    for (let int i = 0; i < 900; i = i + 1) { t.send(i); b.send(i); }
+    for (let int i = 900; i < 3000; i = i + 1) { b.send(i); }
+    stdio.println("sent");
+    return 0;
+}

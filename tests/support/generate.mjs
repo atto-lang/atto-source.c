@@ -441,7 +441,8 @@ export function generate(seed, dialect) {
     const head = f.name === 'receive' ? `receive(ActorMail<${f.mail}> mail)`
       : `${self ? 'pub mtd' : f.name === 'main' ? 'pub fnc' : 'fnc'} ${f.name.replace('self.', '')}(${sig.join(', ')})`;
     block(`${head}: ${f.ret}`, () => {
-      refs = f.name === 'main' ? actors.map((actor, i) => ({ name: `a${i}`, actor })) : [];
+      // An actor starts only the kinds before it, so every message leads to an end.
+      refs = actors.map((actor, i) => ({ name: `a${i}`, actor })).filter(() => f.name === 'main' || (fields && chance(0.4)));
       for (const r of refs) emit(`val ${r.name} = spawn ${r.actor.name}();`);
       if (!full && chance(0.4)) {
         for (let i = below(3); i >= 0; i--) declare('int', literal().s, true);
