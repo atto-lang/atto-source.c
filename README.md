@@ -95,3 +95,10 @@ Follow the host grant and invocation contract in LLVM native-deps/README.md.
 Tenant execution is prohibited. This host-specific path is outside portable
 and CompCert qualification. It supports the straight-line archive session
 profile and does not change ordinary Atto import resolution.
+
+The same opt-in build also supports a single locked buffer call using
+`attoc-c --native-dep-v1 regular PACKAGE SYMBOL SHA256 /absolute/input.atto 'bytes->bytes'`.
+The pinned lexer validates the source before emitting a C11 guest. Link
+the matching LLVM native-deps/launch.c and use its buffer host contract,
+including the native lock, deadline and response frame checks. The default
+build rejects this entry. Run `sh tests/native-buffer.sh` in a hosted build.
