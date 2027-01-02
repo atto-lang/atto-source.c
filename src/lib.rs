@@ -739,10 +739,22 @@ impl<'p> FnCx<'p> {
                 self.line(&format!("{t} = {cast}{f};"));
                 t
             }
-            TExpr::Spawn(a) => {
+            TExpr::Spawn(a, values) => {
+                // Evaluated in source order, handed over in the order of `init`.
+                let mut given = Vec::new();
+                for (index, v) in values {
+                    given.push((*index, self.atom(v)?));
+                }
+                given.sort_by_key(|(index, _)| *index);
                 self.spawns.push(*a);
                 let t = self.temp(e.ty)?;
-                self.line(&format!("{t} = atto_spawn({a});"));
+                let init = if given.is_empty() {
+                    "NULL".into()
+                } else {
+                    format!("(const int64_t[]){{{}}}", given.iter().map(|(_, v)| v.as_str()).collect::<Vec<_>>().join(", "))
+                };
+                let init = if start_values(self.p) > 0 { format!(", {}, {init}", given.len()) } else { String::new() };
+                self.line(&format!("{t} = atto_spawn({a}{init});"));
                 t
             }
             TExpr::Send { target, value } => {
@@ -956,6 +968,11 @@ fn emit_library(p: &TProgram, graph: &Graph, functions: &[Emitted], library: &Li
     Ok(out)
 }
 
+/// The most starting values that one actor type declares.
+fn start_values(p: &TProgram) -> u32 {
+    p.actors.iter().filter_map(|a| a.start).map(|s| s.values).max().unwrap_or(0)
+}
+
 /// The part of a program that starts actors and hands them their messages.
 struct Actors {
     text: String,
@@ -963,6 +980,8 @@ struct Actors {
     turn_area: bool,
     /// Something is ever sent.
     mail: bool,
+    /// Some actor has `on_start`.
+    start: bool,
 }
 
 /// `None` when nothing reachable starts an actor.
@@ -993,7 +1012,15 @@ fn emit_actors(p: &TProgram, graph: &Graph, functions: &[Emitted], started: &[bo
         out.push_str(&cx.body);
         out.push_str("}\n\n");
     }
-    out.push_str("static uint32_t atto_spawn(uint32_t type) {\n    const uint32_t ref = atto_actor_new(type);\n");
+    let values = start_values(p);
+    if values > 0 {
+        writeln!(out, "/* Starting values, kept until on_start takes them. */\nstatic int64_t atto_init[ATTO_MAX_ACTORS][{values}];\n").unwrap();
+        out.push_str("static uint32_t atto_spawn(uint32_t type, int given, const int64_t *init) {\n");
+        out.push_str("    const uint32_t ref = atto_actor_new(type);\n");
+        out.push_str("    for (int i = 0; i < given; ++i) atto_init[ref][i] = init[i];\n");
+    } else {
+        out.push_str("static uint32_t atto_spawn(uint32_t type) {\n    const uint32_t ref = atto_actor_new(type);\n");
+    }
     if fields > 0 {
         out.push_str("    int64_t *self = atto_state[ref];\n    switch (type) {\n");
         for &a in &types {
@@ -1018,17 +1045,25 @@ fn emit_actors(p: &TProgram, graph: &Graph, functions: &[Emitted], started: &[bo
             pending.extend(f.calls.iter().map(|c| c.to));
         }
     }
+    let starts: Vec<usize> = types.iter().copied().filter(|a| p.actors[*a].start.is_some()).collect();
+    let start = !starts.is_empty();
     // A program that never sends needs neither turns nor `send`.
-    if !mail {
-        return Ok(Some(Actors { text: out, turn_area: false, mail }));
+    if !mail && !start {
+        return Ok(Some(Actors { text: out, turn_area: false, mail, start }));
     }
 
-    if uses.allocates {
-        out.push_str("static atto_slot atto_turn_area[ATTO_HEAP_BYTES / 8];\n\n");
-    }
     // A turn works on a copy of the state, which is kept only if it succeeds.
     if fields > 0 {
         writeln!(out, "static int64_t atto_work[{fields}];").unwrap();
+    }
+    if start {
+        emit_starts(p, graph, &starts, fields, &mut out)?;
+    }
+    if !mail {
+        return Ok(Some(Actors { text: out, turn_area: false, mail, start }));
+    }
+    if uses.allocates {
+        out.push_str("static atto_slot atto_turn_area[ATTO_HEAP_BYTES / 8];\n\n");
     }
     out.push_str("static atto_mail atto_now;\nstatic int64_t atto_sequence;\nstatic int32_t atto_in_turn;\n\n");
     out.push_str("static void atto_receive(void) {\n    switch (atto_actors[atto_now.to].type) {\n");
@@ -1049,6 +1084,9 @@ fn emit_actors(p: &TProgram, graph: &Graph, functions: &[Emitted], started: &[bo
     }
     out.push_str("    default:\n        atto_unreachable();\n    }\n}\n\n");
     out.push_str("/* Hand the oldest message to its actor. */\nstatic void atto_turn(void) {\n");
+    if start {
+        out.push_str("    atto_start_actors();\n");
+    }
     out.push_str("    atto_now = atto_mail_take();\n    atto_actor *actor = &atto_actors[atto_now.to];\n");
     out.push_str("    if (actor->ended) {\n        ++actor->abandoned;\n        return;\n    }\n");
     out.push_str("    atto_sequence = actor->received++;\n");
@@ -1077,7 +1115,40 @@ fn emit_actors(p: &TProgram, graph: &Graph, functions: &[Emitted], started: &[bo
     // Handling a message here would start a turn within a turn.
     out.push_str("    if (atto_in_turn) {\n        if (atto_queue_len == ATTO_QUEUE_PLACES) atto_panic(ATTO_PANIC_MAIL);\n    } else {\n");
     out.push_str("        while (atto_queue_len >= ATTO_MAIL_CAPACITY) atto_turn();\n    }\n    atto_mail_put(to, value);\n}\n\n");
-    Ok(Some(Actors { text: out, turn_area: uses.allocates, mail }))
+    Ok(Some(Actors { text: out, turn_area: uses.allocates, mail, start }))
+}
+
+/// `atto_start_actors`, which runs `on_start` of the actors started since the
+/// last call. Each is a step of its own, before the actor's first message.
+///
+/// The frontend lets `on_start` only compute values and set fields. So running it
+/// again after a failure would fail the same way, and running it again after a
+/// later restart would change nothing: the kept state has what it set.
+fn emit_starts(p: &TProgram, graph: &Graph, starts: &[usize], fields: usize, out: &mut String) -> R<()> {
+    out.push_str("/* The first actor whose on_start has not run. */\nstatic uint32_t atto_next_start;\n\n");
+    out.push_str("static void atto_on_start(void) {\n    switch (atto_actors[atto_next_start].type) {\n");
+    for &a in starts {
+        let Some(s) = p.actors[a].start else { continue };
+        if graph.throws(s.func) || graph.counts(s.func) {
+            return Err(unsupported("an on_start that does more than set fields"));
+        }
+        let state = graph.state(s.func).then(|| "atto_work".to_string());
+        let args: Vec<String> = state.into_iter().chain((0..s.values).map(|i| format!("atto_init[atto_next_start][{i}]"))).collect();
+        writeln!(out, "    case {a}:\n        {}({});\n        break;", fn_name(p, s.func)?, args.join(", ")).unwrap();
+    }
+    out.push_str("    default:\n        break;\n    }\n}\n\n");
+    out.push_str("static void atto_start_actors(void) {\n    for (; atto_next_start < atto_actor_count; ++atto_next_start) {\n");
+    if fields > 0 {
+        out.push_str("        int64_t *state = atto_state[atto_next_start];\n");
+        writeln!(out, "        for (int i = 0; i < {fields}; ++i) atto_work[i] = state[i];").unwrap();
+    }
+    out.push_str("        const int32_t panic = atto_attempt(atto_on_start);\n");
+    out.push_str("        if (panic) {\n            atto_actor_start_failed(atto_next_start, panic);\n            continue;\n        }\n");
+    if fields > 0 {
+        writeln!(out, "        for (int i = 0; i < {fields}; ++i) state[i] = atto_work[i];").unwrap();
+    }
+    out.push_str("    }\n}\n\n");
+    Ok(())
 }
 
 /// Emit one C11 translation unit for a checked program.
@@ -1094,7 +1165,7 @@ fn emit_unit(p: &TProgram, library: Option<&Library>) -> R<String> {
     }
     if let Some(bad) = p.imports.iter().find(|i| {
         !matches!(i, Import::PrintI64 | Import::PrintF64 | Import::PrintBool | Import::PrintStr | Import::PrintNewline
-            | Import::ActorSpawn | Import::ActorSend)
+            | Import::ActorSpawn | Import::ActorSend | Import::ActorInitPut | Import::ActorInitGet)
     }) {
         return Err(unsupported(format!("the host import {}", bad.name())));
     }
@@ -1133,6 +1204,8 @@ fn emit_unit(p: &TProgram, library: Option<&Library>) -> R<String> {
                 }
             }
         }
+        let starts = p.actors.iter().zip(&started).filter(|(_, s)| **s).filter_map(|(a, _)| a.start.map(|s| s.func));
+        pending.extend(starts.filter(|f| !reached[*f as usize]));
         if mail {
             let receives = p.actors.iter().zip(&started).filter(|(_, s)| **s).filter_map(|(a, _)| a.receive);
             pending.extend(receives.filter(|r| !reached[*r as usize]));
@@ -1217,8 +1290,15 @@ fn emit_unit(p: &TProgram, library: Option<&Library>) -> R<String> {
         out.push_str("    if (error.thrown) atto_uncaught(error.message);\n");
     }
     // Actors handle the mail that is left. Not reached when main failed.
-    if actors.is_some_and(|a| a.mail) {
-        out.push_str("    while (atto_queue_len) atto_turn();\n    atto_actors_finish();\n");
+    let (mail, start) = actors.map_or((false, false), |a| (a.mail, a.start));
+    if mail {
+        out.push_str("    while (atto_queue_len) atto_turn();\n");
+    }
+    if start {
+        out.push_str("    atto_start_actors();\n");
+    }
+    if mail {
+        out.push_str("    atto_actors_finish();\n");
     }
     writeln!(out, "    return {result};\n}}").unwrap();
     Ok(out)

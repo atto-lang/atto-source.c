@@ -9,6 +9,9 @@
  * messages it sent and the actors it started are dropped, and the actor goes on
  * with its next message, or ends when it has failed too often.
  *
+ * An actor's on_start runs before its first message, as a turn of its own. When
+ * that fails, the actor ends.
+ *
  * All limits are fixed, so nothing is allocated. A program can be built with
  * others.
  */
@@ -52,7 +55,7 @@
 
 typedef struct atto_actor {
     uint32_t type;
-    int32_t ended;     /* failed too often: handles no more messages */
+    int32_t ended;     /* failed too often, or to start: handles no more messages */
     int64_t received;  /* messages so far: the next one's sequence number */
     int64_t abandoned; /* messages that reached it after it ended */
     uint32_t restarts; /* kept in `restarted`, at most ATTO_MAX_RESTARTS */
@@ -104,6 +107,12 @@ static inline void atto_actor_failed(uint32_t ref, int32_t code) {
     a->ended = a->restarts == ATTO_MAX_RESTARTS;
     if (!a->ended) a->restarted[(a->oldest + a->restarts++) % (ATTO_MAX_RESTARTS + 1)] = now;
     atto_report_failure(ref, code, a->ended);
+}
+
+/* After a failed on_start: end the actor. It would fail in the same way again. */
+static inline void atto_actor_start_failed(uint32_t ref, int32_t code) {
+    atto_actors[ref].ended = 1;
+    atto_report_failure(ref, code, 1);
 }
 
 /* When no message is left: say which ones were never handled. */

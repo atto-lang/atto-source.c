@@ -68,6 +68,38 @@ The specification wants that last case to give the sender a typed `FULL` result.
 
 The reference host follows the same rules. When it restarts an actor, it gives it the earlier messages again, so it must ignore what those send and hand back the actors they started.
 
+## Built: starting values
+
+```
+define actor Worker as
+    init { int seed; int step; }
+    let int count;
+    on_start(): void {
+        const data = self.take_init();
+        self.handle_state(critical-write |s| -> { s.count = data.seed + data.step; });
+        return;
+    }
+    receive(ActorMail<int> mail): void { ... }
+end
+val w = spawn Worker() with { init { step = 2; seed = 40; } };
+```
+
+This is the [integer startup profile](https://github.com/atto-lang/atto-spec/blob/main/language/actor-spawn-options-v1.md#integer-startup-profile-and-recovery). The shared frontend checks it, so these rules hold in every backend that uses it:
+
+- **Values:** up to 256, all `int`, and a spawn must give each one exactly once. They are evaluated in the order they are written, and copied when the actor is started.
+- **Taking them:** only the first statement of `on_start` can do it.
+- **Fields:** `let int count;` has no first value, so `on_start` must set it on every path, and may not read it before. Only an actor with `on_start` can have such a field. `on_start` can't set a field that already has a first value.
+- **`on_start` only computes values and sets fields** for now. It can't print, call, send or start actors.
+
+In the emitted C:
+
+- **When it runs:** as a step of its own, before the next message that any actor handles. So an actor has started before its first message, and a turn never runs inside another. Actors start in the order they were spawned.
+- **A failed turn** drops the actors it spawned before they start.
+- **After a restart** `on_start` does not run again. The actor goes on with its last good state, which has everything that `on_start` set. Nobody can tell the difference, because `on_start` has no other effect.
+- **When `on_start` fails,** the actor ends at once. The same values would fail in the same way again, so a restart can't help. Its messages are counted as abandoned.
+
+**An open conflict in the specification.** Chapter 18 (decided) says that a restarted actor begins with its last committed state. The older sample `conformance/actor-init/restart.atto` expects it to begin with its starting values: 42 instead of 46. This backend follows chapter 18, and `tests/corpus/actor_start_restart.atto` shows it.
+
 ## Planned: strings and objects in state and messages
 
 The shared frontend has to accept these first. Two rules then keep the table above true:
