@@ -10,7 +10,7 @@ pub fnc main(): int {
     let mut int n = 0;
     loop {
         val t = new Three("ab");
-        n = n + t.a;
+        set n <- n + t.a;
         if n > 32700 { stdio.print(n); stdio.println(t.s); }
     }
     return 0;

@@ -21,7 +21,7 @@ pub fnc main(): int {
     val kept = "main" + "'s own";
     let mut Pair p = new Pair();
     p.n = 77; p.name = kept + "!";
-    for (let int i = 0; i < 1030; i = i + 1) { a.send(i); }
+    for (let int i = 0; i < 1030; set i <- i + 1) { a.send(i); }
     stdio.println(kept); stdio.println(p); stdio.println(kept + "?");
     return 0;
 }

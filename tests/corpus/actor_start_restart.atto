@@ -17,7 +17,7 @@ end
 pub fnc main(): int {
     let int seed = 40;
     val a = spawn Counter() with { init { seed = seed; } };
-    seed = 99;
+    set seed <- 99;
     a.send(4);
     a.send(9223372036854775807);
     a.send(2);

@@ -9,6 +9,6 @@ define actor Scale as
 end
 pub fnc main(): int {
     val a = spawn Scale();
-    for (let int i = 0; i < 6; i = i + 1) { a.send(2); a.send(0); }
+    for (let int i = 0; i < 6; set i <- i + 1) { a.send(2); a.send(0); }
     return 0;
 }

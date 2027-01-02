@@ -53,12 +53,12 @@ pub fnc main(): int {
         on None -> { stdio.println("nothing"); }
         on Some(r) -> { report(r); }
     end
-    nested = Some(Ok(noisy(8)));
+    set nested <- Some(Ok(noisy(8)));
     match nested over
         on Some(r) -> { report(r); }
         on None -> { stdio.println("nothing"); }
     end
-    nested = None;
+    set nested <- None;
     match nested over
         on Some(_) -> { return 1; }
         on None -> { return 0; }

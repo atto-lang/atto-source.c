@@ -11,7 +11,7 @@ end
 define actor Burst as
     receive(ActorMail<int> mail): void {
         val c = spawn Count();
-        for (let int i = 0; i < mail.value; i = i + 1) { c.send(i); }
+        for (let int i = 0; i < mail.value; set i <- i + 1) { c.send(i); }
         stdio.print("sent "); stdio.println(mail.value);
         return;
     }

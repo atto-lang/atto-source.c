@@ -6,6 +6,6 @@ pub fnc main(): int {
     val a = spawn Echo();
     a.send(1);
     let mut int n = 9223372036854775807;
-    n = n + 1;
+    set n <- n + 1;
     return n;
 }

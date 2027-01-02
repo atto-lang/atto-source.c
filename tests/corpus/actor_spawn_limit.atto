@@ -5,7 +5,7 @@ define actor Child as
 end
 define actor Parent as
     receive(ActorMail<int> mail): void {
-        for (let int i = 0; i < mail.value; i = i + 1) {
+        for (let int i = 0; i < mail.value; set i <- i + 1) {
             val c = spawn Child();
             if i == 1022 then c.send(i); fi
         }

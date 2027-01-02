@@ -27,7 +27,7 @@ pub fnc main(): int {
     set_n(borrow! p);
     stdio.println(p.n);
     stdio.println(p.n + read(p));
-    p = new Plain();
+    set p <- new Plain();
     stdio.print(p); stdio.println("");
     // Arguments and receivers run left to right.
     stdio.println(make(3).total(make(4).n));
@@ -37,7 +37,7 @@ pub fnc main(): int {
     stdio.println(new Empty());
     stdio.println(Empty.twice(21));
     let mut int sum = 0;
-    for (let int i = 0; i < 100; i = i + 1) { val q = new Plain(); sum = sum + q.n; }
+    for (let int i = 0; i < 100; set i <- i + 1) { val q = new Plain(); set sum <- sum + q.n; }
     stdio.println(sum);
     return 0;
 }
