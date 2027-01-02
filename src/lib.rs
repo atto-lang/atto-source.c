@@ -357,6 +357,7 @@ struct Uses {
     doubles: bool,
     strings: bool,
     objects: bool,
+    references_data: bool,
     /// Makes joined strings or objects, rather than only using them.
     allocates: bool,
 }
@@ -366,6 +367,7 @@ impl Uses {
         self.doubles |= other.doubles;
         self.strings |= other.strings;
         self.objects |= other.objects;
+        self.references_data |= other.references_data;
         self.allocates |= other.allocates;
     }
 
@@ -436,9 +438,12 @@ impl<'p> FnCx<'p> {
         })
     }
 
-    fn in_data(&self, offset: u32, len: u32) -> R<()> {
+    fn in_data(&mut self, offset: u32, len: u32) -> R<()> {
         match offset.checked_add(len) {
-            Some(end) if end as usize <= self.p.data.len() => Ok(()),
+            Some(end) if end as usize <= self.p.data.len() => {
+                self.uses.references_data = true;
+                Ok(())
+            },
             _ => Err(unsupported("a string literal outside the module data")),
         }
     }
@@ -902,7 +907,11 @@ fn function(p: &TProgram, graph: &Graph, i: usize, f: &TFunc) -> R<Emitted> {
     }
     for (j, t) in f.locals.iter().enumerate() {
         let c = cty(*t)?;
-        writeln!(out, "    {c} v{} = {};", j + f.params.len(), zero(c)).unwrap();
+        let slot = j + f.params.len();
+        writeln!(out, "    {c} v{slot} = {};", zero(c)).unwrap();
+        // The checked frontend can retain slots for erased branches and values.
+        // Mark the initialized slot as used without adding side effects to guest code.
+        writeln!(out, "    (void)v{slot};").unwrap();
     }
     cx.declare_temps(&mut out);
     out.push_str(&cx.body);
@@ -1175,17 +1184,20 @@ fn emit_unit(p: &TProgram, library: Option<&Library>) -> R<String> {
         }
         return emit_library(p, &graph, &functions, l, out);
     }
-    // At least one byte so the array is valid C even without literals.
-    let data: Vec<String> = if p.data.is_empty() {
-        vec!["0".into()]
-    } else {
-        p.data.iter().map(|b| b.to_string()).collect()
-    };
-    writeln!(out, "static const unsigned char atto_data[{}] = {{", data.len()).unwrap();
-    for chunk in data.chunks(16) {
-        writeln!(out, "    {},", chunk.join(", ")).unwrap();
+    // Only reachable literal references need the array; empty literals still
+    // require one byte so the declaration is valid C.
+    if uses.references_data {
+        let data: Vec<String> = if p.data.is_empty() {
+            vec!["0".into()]
+        } else {
+            p.data.iter().map(|b| b.to_string()).collect()
+        };
+        writeln!(out, "static const unsigned char atto_data[{}] = {{", data.len()).unwrap();
+        for chunk in data.chunks(16) {
+            writeln!(out, "    {},", chunk.join(", ")).unwrap();
+        }
+        out.push_str("};\n\n");
     }
-    out.push_str("};\n\n");
 
     for i in (0..p.funcs.len()).filter(|i| reached[*i]) {
         writeln!(out, "{};", signature(p, &graph, i)?).unwrap();

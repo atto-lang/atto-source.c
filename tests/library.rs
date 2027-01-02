@@ -14,10 +14,16 @@ impl Drop for Dir {
     }
 }
 
-fn dir(name: &str, unit: &str, header: &str) -> Dir {
+fn scratch(name: &str) -> Dir {
     let path = std::env::temp_dir().join(format!("attoc-c-library-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
     std::fs::create_dir_all(&path).unwrap();
+    Dir(path)
+}
+
+fn dir(name: &str, unit: &str, header: &str) -> Dir {
+    let dir = scratch(name);
+    let path = &dir.0;
     std::fs::write(path.join("unit.atto"), unit).unwrap();
     std::fs::write(path.join("scale.atto.h"), header).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_attoc-c"))
@@ -26,7 +32,7 @@ fn dir(name: &str, unit: &str, header: &str) -> Dir {
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    Dir(path)
+    dir
 }
 
 fn cc(dir: &Path, args: &[&str]) -> Output {
@@ -128,4 +134,84 @@ fn a_module_in_a_library_unit_stays_local() {
         let err = atto_c::compile_library(&module("define pub module"), "core/x", "x.atto.h").unwrap_err();
         assert_eq!(err.code, "E_C_UNSUPPORTED");
     }
+}
+
+
+const SHARED_UNITS: &[&str] = &[
+    "alloc/bounds", "alloc/dense_index", "alloc/layout_policy", "alloc/policy/arena_lifecycle",
+    "core/borrow_ranges", "core/byte_bounds", "core/byte_budget", "core/size_math", "core/unicode",
+    "std/fs_api_policy", "std/fs_io_policy", "std/fs_text_policy", "std/http_response_policy",
+];
+const SHARED_HEADERS: &[&str] = &["borrow_ranges", "byte_bounds", "byte_budget", "size_math", "unicode"];
+
+#[test]
+fn shared_fixtures_and_headers_match_the_pinned_blobs() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest = include_str!("library/shared-fixtures.tsv");
+    assert_eq!(manifest.lines().next(), Some("upstream\tpath\tgit_blob"));
+    let mut files = std::collections::BTreeSet::new();
+    for line in manifest.lines().skip(1) {
+        let fields: Vec<_> = line.split('\t').collect();
+        assert_eq!(fields.len(), 3, "{line}");
+        let [_, path, expected] = [fields[0], fields[1], fields[2]];
+        let result = Command::new("git").current_dir(root)
+            .args(["hash-object", "--no-filters", path]).output().unwrap();
+        assert!(result.status.success(), "{path}");
+        assert_eq!(String::from_utf8(result.stdout).unwrap().trim(), expected, "{path}");
+        assert!(files.insert(path), "duplicate {path}");
+    }
+    assert_eq!(files.len(), SHARED_UNITS.len() + SHARED_HEADERS.len());
+    for unit in SHARED_UNITS {
+        assert!(files.contains(format!("tests/library/shared_guests/{unit}.atto").as_str()));
+    }
+    for name in SHARED_HEADERS {
+        assert!(files.contains(format!("library/core/{name}.atto.h").as_str()));
+    }
+}
+
+#[test]
+fn shared_atto_units_execute_through_native_c() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = scratch("shared-guest");
+    let runtime = root.join("runtime/atto_rt.c");
+    for unit in SHARED_UNITS {
+        let source = std::fs::read_to_string(root.join(format!("library/{unit}.atto"))).unwrap();
+        let guest = std::fs::read_to_string(root.join(format!("tests/library/shared_guests/{unit}.atto"))).unwrap();
+        std::fs::write(dir.0.join("guest.atto"), format!("{source}\n{guest}")).unwrap();
+        let emitted = Command::new(env!("CARGO_BIN_EXE_attoc-c"))
+            .current_dir(&dir.0).args(["guest.atto", "-o", "guest.c"]).output().unwrap();
+        assert!(emitted.status.success(), "{unit}: {}", String::from_utf8_lossy(&emitted.stderr));
+        let built = cc(&dir.0, &["-O2", "guest.c", runtime.to_str().unwrap(), "-o", "guest"]);
+        assert!(built.status.success(), "{unit}: {}", String::from_utf8_lossy(&built.stderr));
+        let run = Command::new(dir.0.join("guest")).output().unwrap();
+        assert_eq!((run.status.code(), &run.stderr[..]), (Some(0), &b"RESULT:42\n"[..]), "{unit}");
+        assert!(run.stdout.is_empty(), "{unit}");
+        println!("C_SHARED_GUEST_PASS {unit}");
+    }
+}
+
+#[test]
+fn shared_core_units_link_with_the_c_header_abi() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = scratch("shared-link");
+    let runtime = root.join("runtime/atto_rt.c");
+    let client = root.join("tests/library/shared_client.c");
+    let mut inputs = vec!["-I.", "-DATTO_RT_NO_MAIN", client.to_str().unwrap(), runtime.to_str().unwrap()];
+    let sources: Vec<String> = SHARED_HEADERS.iter().map(|name| format!("{name}.c")).collect();
+    for (name, c) in SHARED_HEADERS.iter().zip(&sources) {
+        let base = root.join(format!("library/core/{name}.atto"));
+        let header = format!("{name}.atto.h");
+        std::fs::copy(root.join("library/core").join(&header), dir.0.join(&header)).unwrap();
+        let emitted = Command::new(env!("CARGO_BIN_EXE_attoc-c")).current_dir(&dir.0)
+            .args(["--emit=c-library", "--unit", &format!("core/{name}"), "--header", &header])
+            .arg(&base).args(["-o", c]).output().unwrap();
+        assert!(emitted.status.success(), "{name}: {}", String::from_utf8_lossy(&emitted.stderr));
+        inputs.push(c);
+    }
+    inputs.extend(["-o", "client"]);
+    let built = cc(&dir.0, &inputs);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let run = Command::new(dir.0.join("client")).output().unwrap();
+    assert_eq!(run.status.code(), Some(0), "{}", String::from_utf8_lossy(&run.stderr));
+    assert!(run.stdout.is_empty() && run.stderr.is_empty());
 }

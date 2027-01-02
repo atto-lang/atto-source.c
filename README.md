@@ -40,6 +40,14 @@ CC=tcc STRICT=0 OPT_LEVELS=-O0 node tests/parity.mjs
 
 `tests/parity.mjs` compiles every program in `tests/corpus/` two ways: attoc-c to a native binary, and the shared frontend to its reference guest Wasm, run under Node. It then compares stdout, the final `RESULT:`/`PANIC:` line and what was reported about actors. Programs in `tests/beyond/` need more than the reference can do, so each one states the output it must give and how the reference stops. Programs in `tests/unsupported/` must be rejected. Each case reports `passed`, `failed` or `not executed`, and a run where nothing executed is a failure.
 
+### Shared core, alloc and std sources
+
+Portable source in `library/` is pinned from [atto-common-source](https://github.com/atto-lang/atto-common-source) using `vendor/atto-stdlib/lock.json`. The initial selection ships thirteen allocation-free policy units: core borrow ranges, bounds, budgets, size arithmetic and Unicode; alloc interval, layout, dense-index and arena lifecycle policies; and std filesystem and HTTP response policies.
+
+The five core units have the canonical generated C headers beside their source. They can be compiled with the existing `--emit=c-library` entry point and linked into C applications. The other units are exercised as staged Atto programs using their upstream guest fixtures. Cross-file Atto imports and runtime allocator, filesystem or networking operations remain separate capabilities. The policy sources confer no resource authority.
+
+`cargo test --test library` checks source fixture and header blob identities, executes all thirteen upstream guests through native C, and links a C client against the five core header ABIs. CI also compares copied headers and guest fixtures to the trusted common-source Git revision. To refresh the source lock, use common-source's `tools/atto-stdlib` sync command, refresh the listed fixture/header blobs from that same revision, and requalify the staged and linked guests.
+
 ### Parity with LLVM native output
 
 ```bash
