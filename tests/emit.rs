@@ -161,6 +161,46 @@ pub fnc main(): int { val p = spawn Parent(); p.send(1); return 0; }").unwrap();
     assert!(inside.contains("if (atto_in_turn)") && !inside.contains("atto_turn()") && outside.contains("atto_turn()"), "{send}");
 }
 
+/// An actor with two starting values, and a main that gives them out of order.
+const STARTED: &str = "define actor Worker as
+  init { int seed; int step; }
+  let int count;
+  on_start(): void {
+    const data = self.take_init();
+    self.handle_state(critical-write |s| -> { s.count = data.seed + data.step; });
+    return;
+  }
+  receive(ActorMail<int> mail): void { stdio.println(self.handle_state(critical-read |s| -> s.count)); return; }
+end
+pub fnc main(): int { val w = spawn Worker() with { init { step = 2; seed = 40; } }; SEND return 0; }";
+
+#[test]
+fn starting_values_are_given_in_the_order_of_init() {
+    let c = atto_c::compile_to_c(&STARTED.replace("SEND", "w.send(1);")).unwrap();
+    assert!(c.contains(", 2, (const int64_t[]){INT64_C(40), INT64_C(2)})"), "{c}");
+    assert!(c.contains("static int64_t atto_init[ATTO_MAX_ACTORS][2];"), "{c}");
+}
+
+#[test]
+fn every_actor_starts_before_the_next_message_and_before_the_end() {
+    let c = atto_c::compile_to_c(&STARTED.replace("SEND", "w.send(1);")).unwrap();
+    let body = |name: &str| c.split(name).nth(1).and_then(|t| t.split("\n}\n").next()).expect(&c);
+    let turn = body("static void atto_turn(void) {");
+    assert!(turn.find("atto_start_actors();").unwrap() < turn.find("atto_mail_take()").unwrap(), "{turn}");
+    let main = body("int64_t atto_guest_main(void) {");
+    let at = |text: &str| main.find(text).unwrap_or_else(|| panic!("{text} not in {main}"));
+    assert!(at("atto_turn()") < at("atto_start_actors()") && at("atto_start_actors()") < at("atto_actors_finish()"), "{main}");
+    // Without mail there are no turns, but actors still start.
+    let c = atto_c::compile_to_c(&STARTED.replace("SEND", "")).unwrap();
+    assert!(!c.contains("atto_turn(") && c.contains("    atto_start_actors();\n    return"), "{c}");
+}
+
+#[test]
+fn actors_without_on_start_are_emitted_as_before() {
+    let c = atto_c::compile_to_c(&format!("{COUNTER}pub fnc main(): int {{ val a = spawn Counter(); a.send(1); return 0; }}")).unwrap();
+    assert!(c.contains("atto_spawn(uint32_t type) {") && !c.contains("atto_init") && !c.contains("atto_start_actors"), "{c}");
+}
+
 #[test]
 fn an_actor_that_only_an_actor_could_start_costs_nothing() {
     let c = atto_c::compile_to_c(&format!("{COUNTER}define actor Parent as

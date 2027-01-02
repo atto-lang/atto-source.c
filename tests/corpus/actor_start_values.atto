@@ -1,0 +1,36 @@
+// Each actor gets its own starting values: evaluated once, in the order they are
+// written, and copied when the actor is started.
+define actor Worker as
+    init { int seed; int step; }
+    let int count;
+    let bool big;
+    let int seen = 100;
+    on_start(): void {
+        const data = self.take_init();
+        self.handle_state(critical-write |s| -> { s.count = data.seed + data.step; s.big = data.seed > 100; });
+        return;
+    }
+    receive(ActorMail<int> mail): void {
+        self.handle_state(critical-write |s| -> { s.count = s.count + mail.value; s.seen = s.seen + 1; });
+        stdio.print(self.handle_state(critical-read |s| -> s.count)); stdio.print(" ");
+        stdio.print(self.handle_state(critical-read |s| -> s.big)); stdio.print(" ");
+        stdio.println(self.handle_state(critical-read |s| -> s.seen));
+        return;
+    }
+end
+fnc mark(int n): int { stdio.print("value "); stdio.println(n); return n; }
+fnc make(int n): int {
+    val w = spawn Worker() with { init { seed = n; step = 1; } };
+    w.send(1000);
+    return n * 2;
+}
+pub fnc main(): int {
+    let int step = 2;
+    val a = spawn Worker() with { init { step = mark(step); seed = mark(mark(39) + 1); } };
+    step = 9;
+    val b = spawn Worker() with { init { seed = 9223372036854775807; step = 0 - step; } };
+    // A value that itself starts an actor with values.
+    val c = spawn Worker() with { init { step = make(200); seed = make(7); } };
+    a.send(0); b.send(9); c.send(0); a.send(1); c.send(-14);
+    return 0;
+}

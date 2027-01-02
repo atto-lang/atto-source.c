@@ -1,0 +1,14 @@
+// When main fails, no actor starts any more.
+define actor Bad as
+    init { int n; }
+    let int n;
+    on_start(): void { const d = self.take_init(); self.handle_state(critical-write |s| -> { s.n = d.n * 2; }); return; }
+    receive(ActorMail<int> mail): void { stdio.println(mail.value); return; }
+end
+pub fnc main(): int {
+    val b = spawn Bad() with { init { n = 9223372036854775807; } };
+    b.send(1);
+    let int n = 9223372036854775807;
+    n = n + 1;
+    return n;
+}
