@@ -53,7 +53,7 @@ A panic in `main`, or in a field's first value, still ends the program. Every fi
 - **No backoff.** The specification starts with a 10 ms wait that doubles. With one thread, waiting would hold up every other actor.
 - **The limit is per actor.** The specification gives it to a supervisor, and there are no supervisors here yet.
 - **Time is processor time**, from C's `clock()`, not elapsed time. It stands still while the process is paused, waits for a CPU or is blocked on output. Earlier failures then expire later, so an actor can end sooner than the specification says, but it never gets more restarts. In return, a busy machine does not change what a program does, and standard C is enough. Timers or I/O would need an elapsed-time clock. `tests/runtime/restart_limit.c` checks the exact boundary with a clock of its own.
-- **`send` to an ended actor** is counted instead of failing as `TERMINATED`, because `send` has no result in the shared frontend yet.
+- **`send` to an ended actor** fails as `TERMINATED` only if the program reads the result. Otherwise the message is counted as abandoned.
 - **The exit status is still `main`'s**, even when an actor has ended. The specification leaves this open.
 
 ## Built: actors that send and start actors
@@ -64,7 +64,7 @@ An actor can start any actor of its file and send to it, and can pass the `Actor
 - **Order:** mail joins the one queue in the order the turns ran, and within a turn in the order it was sent.
 - **Room:** turns have 1,024 places in the queue that `main` cannot fill (`-DATTO_TURN_MAIL_CAPACITY=<n>`). A turn can't handle a message to make room, because that would start a turn within a turn. So when every place is taken, its `send` panics with code 16, and the turn fails as above.
 
-The specification wants that last case to give the sender a typed `FULL` result. `send` has no result in the shared frontend yet, so nothing could tell the sender. Failing the turn at least loses no message silently. The LLVM backend also stops on a full mailbox.
+A turn that reads the result of `send` is told `FULL` instead and goes on, see [below](#built-a-result-for-send).
 
 The reference host follows the same rules. When it restarts an actor, it gives it the earlier messages again, so it must ignore what those send and hand back the actors they started.
 
@@ -73,7 +73,7 @@ The reference host follows the same rules. When it restarts an actor, it gives i
 ```
 define actor Worker as
     init { int seed; int step; }
-    let int count;
+    state { let int count; }
     on_start(): void {
         const data = self.take_init();
         self.handle_state(critical-write |s| -> { s.count = data.seed + data.step; });
@@ -88,7 +88,7 @@ This is the [integer startup profile](https://github.com/atto-lang/atto-spec/blo
 
 - **Values:** up to 256, all `int`, and a spawn must give each one exactly once. They are evaluated in the order they are written, and copied when the actor is started.
 - **Taking them:** only the first statement of `on_start` can do it.
-- **Fields:** `let int count;` has no first value, so `on_start` must set it on every path, and may not read it before. Only an actor with `on_start` can have such a field. `on_start` can't set a field that already has a first value.
+- **Fields** are declared in the actor's `state { ... }` block. `let int count;` has no first value, so `on_start` must set it on every path, and may not read it before. Only an actor with `on_start` can have such a field. `on_start` can't set a field that already has a first value.
 - **`on_start` only computes values and sets fields** for now. It can't print, call, send or start actors.
 
 In the emitted C:
@@ -100,6 +100,31 @@ In the emitted C:
 
 **An open conflict in the specification.** Chapter 18 (decided) says that a restarted actor begins with its last committed state. The older sample `conformance/actor-init/restart.atto` expects it to begin with its starting values: 42 instead of 46. This backend follows chapter 18, and `tests/corpus/actor_start_restart.atto` shows it.
 
+## Built: a result for `send`
+
+```
+match worker.send(42) over
+    on Ok(ack) -> { stdio.println(ack.sequence); }
+    on Err(err) -> { stdio.println(err.message); }
+end
+if worker.send(43).is_err() then return 1; fi
+```
+
+`send` returns `Result<Ack, SendError>`, as in [chapter 05](https://github.com/atto-lang/atto-spec/blob/main/spec/05-actors-and-state.md#mailboxes-and-sends). `Ok` means only that the message has a place in the queue, not that it was handled. `ack.sequence` is the `mail.sequence` that the receiver sees.
+
+| `err.code` | Name | When |
+| --- | --- | --- |
+| 1 | `FULL` | An actor sends and every place in the queue is taken. `main` never gets this, because it makes room by handling the oldest messages. |
+| 2 | `CLOSED` | Never in this backend, because nothing stops an actor but its own failures. |
+| 3 | `TERMINATED` | The actor failed too often, or its `on_start` failed. |
+
+The codes are those of the general actors in the LLVM backend. The words in `err.message` may differ between backends.
+
+- **A refused message is the sender's problem.** It is not counted as abandoned. An accepted one still is, if its actor ends before handling it.
+- **A program that ignores the result** behaves as before: a full queue makes the sending turn fail with code 16, and mail to an ended actor is counted as abandoned. So no message is lost silently.
+- **A failed turn** takes back the messages it sent, so their sequence numbers are used again.
+- **Not yet:** `ack` and `err` can't be stored in fields or sent, and there is no `unwrap()` or postfix `?` for this result.
+
 ## Planned: strings and objects in state and messages
 
 The shared frontend has to accept these first. Two rules then keep the table above true:
@@ -108,10 +133,6 @@ The shared frontend has to accept these first. Two rules then keep the table abo
 - **State is copied at the end of a turn.** Each actor owns two halves. A successful turn copies everything its state still uses into the unused half, then switches to it. Old values need no separate freeing. A turn that changes no such field copies nothing.
 
 Copying costs time in proportion to the state that is still in use, not to what the turn made. It needs no reference counts, no garbage collector and no write barrier.
-
-## Planned: a result for `send`
-
-`send` should return `Result<Ack, SendError>`, with `FULL` for a full queue and `TERMINATED` for an actor that has ended. This starts in the shared frontend.
 
 ## Planned: memory in `main` and in long loops
 

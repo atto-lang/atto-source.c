@@ -2,9 +2,11 @@
 // actor starts first, and so do all others that wait to start.
 define actor Worker as
     init { int seed; int step; }
-    let int count;
-    let bool big;
-    let int seen = 100;
+    state {
+        let int count;
+        let bool big;
+        let int seen = 100;
+    }
     on_start(): void {
         const data = self.take_init();
         self.handle_state(critical-write |s| -> { s.count = data.seed + data.step; s.big = data.seed > 100; });
@@ -20,7 +22,7 @@ define actor Worker as
 end
 define actor Bad as
     init { int n; }
-    let int n;
+    state { let int n; }
     on_start(): void { const d = self.take_init(); self.handle_state(critical-write |s| -> { s.n = -d.n - 2; }); return; }
     receive(ActorMail<int> mail): void { return; }
 end

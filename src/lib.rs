@@ -135,7 +135,7 @@ pub fn compile_reference_wasm(source: &str) -> R<Vec<u8>> {
 
 fn cty(t: Type) -> R<&'static str> {
     match t {
-        Type::Int => Ok("int64_t"),
+        Type::Int | Type::SendResult | Type::SendAck | Type::SendError => Ok("int64_t"),
         // An enum value is the position of its variant.
         Type::Bool | Type::Enum(_) => Ok("int32_t"),
         Type::Float => Ok("double"),
@@ -307,6 +307,8 @@ struct Emitted {
     spawns: Vec<u32>,
     /// Sends a message.
     sends: bool,
+    /// Sends one and uses the answer.
+    asks: bool,
     /// Has a block inside an expression.
     blocks: bool,
 }
@@ -344,6 +346,8 @@ struct FnCx<'p> {
     state: bool,
     spawns: Vec<u32>,
     sends: bool,
+    /// Sends one and uses the answer.
+    asks: bool,
     blocks: bool,
     /// Open `trap`s: (label id, whether a throw jumps to it).
     traps: Vec<(usize, bool)>,
@@ -378,7 +382,7 @@ impl Uses {
 
 impl<'p> FnCx<'p> {
     fn new(p: &'p TProgram, graph: &'p Graph, i: usize) -> Self {
-        FnCx { p, graph, i, throws: false, traps: Vec::new(), catches: false, body: String::new(), temps: Vec::new(), labels: 0, loops: Vec::new(), depth: 1, uses: Uses::default(), calls: Vec::new(), state: false, spawns: Vec::new(), sends: false, blocks: false }
+        FnCx { p, graph, i, throws: false, traps: Vec::new(), catches: false, body: String::new(), temps: Vec::new(), labels: 0, loops: Vec::new(), depth: 1, uses: Uses::default(), calls: Vec::new(), state: false, spawns: Vec::new(), sends: false, asks: false, blocks: false }
     }
 
     fn declare_temps(&self, out: &mut String) {
@@ -757,10 +761,16 @@ impl<'p> FnCx<'p> {
                 self.line(&format!("{t} = atto_spawn({a}{init});"));
                 t
             }
-            TExpr::Send { target, value } => {
-                self.sends = true;
+            TExpr::Send { target, value, answer } => {
                 let to = self.atom(target)?;
                 let v = self.atom(value)?;
+                if *answer {
+                    self.asks = true;
+                    let t = self.temp(Type::SendResult)?;
+                    self.line(&format!("{t} = atto_send_result({to}, {v});"));
+                    return Ok(t);
+                }
+                self.sends = true;
                 self.line(&format!("atto_send({to}, {v});"));
                 String::new()
             }
@@ -922,7 +932,7 @@ fn function(p: &TProgram, graph: &Graph, i: usize, f: &TFunc) -> R<Emitted> {
     for t in f.params.iter().chain(&f.locals).chain([&f.ret]) {
         cx.uses.note(*t);
     }
-    Ok(Emitted { text: out, uses: cx.uses, calls: cx.calls, throws: cx.throws, state: cx.state, spawns: cx.spawns, sends: cx.sends, blocks: cx.blocks })
+    Ok(Emitted { text: out, uses: cx.uses, calls: cx.calls, throws: cx.throws, state: cx.state, spawns: cx.spawns, sends: cx.sends, asks: cx.asks, blocks: cx.blocks })
 }
 
 fn emit_library(p: &TProgram, graph: &Graph, functions: &[Emitted], library: &Library, mut out: String) -> R<String> {
@@ -985,7 +995,10 @@ struct Actors {
 }
 
 /// `None` when nothing reachable starts an actor.
-fn emit_actors(p: &TProgram, graph: &Graph, functions: &[Emitted], started: &[bool], mail: bool) -> R<Option<Actors>> {
+fn emit_actors(p: &TProgram, graph: &Graph, functions: &[Emitted], started: &[bool], reached: &[bool]) -> R<Option<Actors>> {
+    let any = |of: fn(&Emitted) -> bool| functions.iter().zip(reached).any(|(f, r)| *r && of(f));
+    let (sends, asks) = (any(|f| f.sends), any(|f| f.asks));
+    let mail = sends || asks;
     let types: Vec<usize> = (0..p.actors.len()).filter(|a| started[*a]).collect();
     if graph.state(p.main) {
         return Err(unsupported("actor state outside an actor"));
@@ -1004,7 +1017,7 @@ fn emit_actors(p: &TProgram, graph: &Graph, functions: &[Emitted], started: &[bo
         for (global, init) in &p.actors[a].inits {
             cx.stmt(&TStmt::GlobalSet(*global, init.clone()))?;
         }
-        if !cx.calls.is_empty() || cx.uses.allocates || cx.sends || !cx.spawns.is_empty() {
+        if !cx.calls.is_empty() || cx.uses.allocates || cx.sends || cx.asks || !cx.spawns.is_empty() {
             return Err(unsupported("an actor field whose first value is not a constant"));
         }
         writeln!(out, "static void {}(int64_t *self) {{", start(a)).unwrap();
@@ -1105,16 +1118,24 @@ fn emit_actors(p: &TProgram, graph: &Graph, functions: &[Emitted], started: &[bo
     }
     // Only this turn has added to the queue and the table since it began, and no
     // actor it started has run, so cutting both back undoes all of it.
-    out.push_str("    if (panic) {\n        atto_queue_len = waiting;\n        atto_actor_count = started;\n");
+    out.push_str("    if (panic) {\n        atto_mail_cut(waiting);\n        atto_actor_count = started;\n");
     out.push_str("        atto_actor_failed(atto_now.to, panic);\n        return;\n    }\n");
     if fields > 0 {
         writeln!(out, "    for (int i = 0; i < {fields}; ++i) state[i] = atto_work[i];").unwrap();
     }
     out.push_str("}\n\n");
-    out.push_str("static void atto_send(uint32_t to, int64_t value) {\n");
-    // Handling a message here would start a turn within a turn.
-    out.push_str("    if (atto_in_turn) {\n        if (atto_queue_len == ATTO_QUEUE_PLACES) atto_panic(ATTO_PANIC_MAIL);\n    } else {\n");
-    out.push_str("        while (atto_queue_len >= ATTO_MAIL_CAPACITY) atto_turn();\n    }\n    atto_mail_put(to, value);\n}\n\n");
+    // In both, handling a message during a turn would start a turn within it.
+    if sends {
+        out.push_str("static void atto_send(uint32_t to, int64_t value) {\n");
+        out.push_str("    if (atto_in_turn) {\n        if (atto_queue_len == ATTO_QUEUE_PLACES) atto_panic(ATTO_PANIC_MAIL);\n    } else {\n");
+        out.push_str("        while (atto_queue_len >= ATTO_MAIL_CAPACITY) atto_turn();\n    }\n    atto_mail_put(to, value);\n}\n\n");
+    }
+    if asks {
+        out.push_str("static int64_t atto_send_result(uint32_t to, int64_t value) {\n");
+        out.push_str("    while (!atto_in_turn && !atto_actors[to].ended && atto_queue_len >= ATTO_MAIL_CAPACITY) atto_turn();\n");
+        out.push_str("    if (atto_actors[to].ended) return ATTO_SEND_TERMINATED;\n");
+        out.push_str("    if (atto_queue_len == ATTO_QUEUE_PLACES) return ATTO_SEND_FULL;\n    return atto_mail_put(to, value);\n}\n\n");
+    }
     Ok(Some(Actors { text: out, turn_area: uses.allocates, mail, start }))
 }
 
@@ -1165,7 +1186,7 @@ fn emit_unit(p: &TProgram, library: Option<&Library>) -> R<String> {
     }
     if let Some(bad) = p.imports.iter().find(|i| {
         !matches!(i, Import::PrintI64 | Import::PrintF64 | Import::PrintBool | Import::PrintStr | Import::PrintNewline
-            | Import::ActorSpawn | Import::ActorSend | Import::ActorInitPut | Import::ActorInitGet)
+            | Import::ActorSpawn | Import::ActorSend | Import::ActorSendResult | Import::ActorInitPut | Import::ActorInitGet)
     }) {
         return Err(unsupported(format!("the host import {}", bad.name())));
     }
@@ -1198,7 +1219,7 @@ fn emit_unit(p: &TProgram, library: Option<&Library>) -> R<String> {
             if !std::mem::replace(&mut reached[i as usize], true) {
                 let f = &functions[i as usize];
                 pending.extend(f.calls.iter().map(|c| c.to));
-                mail |= f.sends;
+                mail |= f.sends || f.asks;
                 for &a in &f.spawns {
                     *started.get_mut(a as usize).ok_or_else(|| unsupported("an unknown actor type"))? = true;
                 }
@@ -1218,7 +1239,7 @@ fn emit_unit(p: &TProgram, library: Option<&Library>) -> R<String> {
     for (_, Emitted { uses: u, .. }) in functions.iter().enumerate().filter(|(i, _)| reached[*i]) {
         uses.add(*u);
     }
-    let actors = emit_actors(p, &graph, &functions, &started, mail)?;
+    let actors = emit_actors(p, &graph, &functions, &started, &reached)?;
 
     let mut out = String::new();
     writeln!(

@@ -1,0 +1,32 @@
+// A failed turn takes back what it sent. The next actor in the same place counts
+// its messages from 0 again. A restarted actor keeps what earlier answers told it.
+define actor Child as
+    receive(ActorMail<int> mail): void { stdio.print("child "); stdio.print(mail.sequence); stdio.print(" "); stdio.println(mail.value); return; }
+end
+define actor Parent as
+    state {
+        let int accepted = 0;
+        let bool last = false;
+    }
+    receive(ActorMail<int> mail): void {
+        val child = spawn Child();
+        let int next = 0;
+        for let int i = 0; i < mail.value; i = i + 1 do
+            match child.send(i * 10) over
+                on Ok(ack) -> { next = ack.sequence + 1; }
+                on Err(err) -> { next = 0 - err.code; }
+            end
+        done
+        val again = child.send(mail.value).is_ok();
+        self.handle_state(critical-write |s| -> { s.accepted = s.accepted * 10 + next; s.last = again; });
+        if mail.value == 3 then stdio.println(mail.value * 9223372036854775807); fi
+        stdio.print(self.handle_state(critical-read |s| -> s.accepted)); stdio.print(" ");
+        stdio.println(self.handle_state(critical-read |s| -> s.last));
+        return;
+    }
+end
+pub fnc main(): int {
+    val p = spawn Parent();
+    p.send(2); p.send(3); p.send(1); p.send(3); p.send(4);
+    return 0;
+}

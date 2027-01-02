@@ -1,6 +1,6 @@
 // Turns may join strings and use Option values, while main keeps its own.
 define actor Worker as
-    let int seen = 0;
+    state { let int seen = 0; }
     fnc half(int n): Option<int> { if n > 10 then return None; fi return Some(n * 2); }
     receive(ActorMail<int> mail): void {
         let mut string line = "";

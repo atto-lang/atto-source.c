@@ -1,7 +1,7 @@
 // A block inside an expression may assign a variable that an operand to its
 // left has already read.
 define actor Order as
-    let int total = 1;
+    state { let int total = 1; }
     receive(ActorMail<int> mail): void {
         let mut int n = mail.value;
         val sum = n + self.handle_state(critical-write |s| -> { n = 1000; s.total = s.total + n; return s.total; }) + n;

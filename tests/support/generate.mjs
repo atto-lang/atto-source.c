@@ -399,7 +399,18 @@ export function generate(seed, dialect) {
     if (fields && chance(0.25)) return writeState();
     if (refs.length && chance(0.3)) {
       const to = pick(refs.filter((r) => r.actor.cost * mult + cost < BUDGET * 4));
-      if (to) { cost += to.actor.cost * mult; return emit(`${to.name}.send(${expr(to.actor.mail, 2).s});`); }
+      if (to) {
+        cost += (to.actor.cost + 1) * mult;
+        const send = `${to.name}.send(${expr(to.actor.mail, 2).s})`;
+        if (chance(0.5)) return emit(`${send};`);
+        if (chance(0.3)) return emit(`stdio.println(${send}.${pick(['is_ok', 'is_err'])}());`);
+        const answer = fresh('r'), ack = fresh('p'), err = fresh('p');
+        emit(`val ${answer} = ${send};`);
+        emit(`match ${answer} over`);
+        emit(`    on Ok(${ack}) -> { stdio.println(${ack}.sequence); }`);
+        emit(`    on Err(${err}) -> { stdio.println(${err}.code); stdio.println(${err}.message); }`);
+        return emit('end');
+      }
     }
     if (classes.length && chance(0.15)) return declareObject();
     if (full && d > 0 && chance(0.12)) return match(d);
@@ -519,7 +530,9 @@ export function generate(seed, dialect) {
     fields = Array.from({ length: 1 + below(4) }, (_, i) => ({ name: `f${i}`, type: scalar() }));
     lines.push(`define actor ${actor.name} as`);
     const late = chance(0.5) ? fields.filter(() => chance(0.6)) : [];
-    for (const f of fields) lines.push(`    let ${f.type} ${f.name}${late.includes(f) ? '' : ` = ${DEFAULTS[f.type]()}`};`);
+    lines.push('    state {');
+    for (const f of fields) lines.push(`        let ${f.type} ${f.name}${late.includes(f) ? '' : ` = ${DEFAULTS[f.type]()}`};`);
+    lines.push('    }');
     if (late.length) {
       actor.values = below(4);
       defineStart(actor.values, late);

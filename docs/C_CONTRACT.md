@@ -56,8 +56,9 @@ An object is an array of `atto_slot`, a union with one member per field type, wi
 - **Blocks inside an expression**, such as a `handle_state` block with a result, may assign a variable that an operand to their left has already read. In functions with such a block, every variable is copied to a temporary when it is read.
 - **Turns** have the whole recursion limit and a whole memory area of their own, as in the guest Wasm, where each actor is a separate instance.
 - **Failures:** a panic in a turn restarts the actor from its state before that turn. What the turn had sent and started is dropped. After 3 restarts in 10 seconds of processor time, the next one ends the actor. Neither ends the program. Time in which the process does not run does not count, so an actor can end sooner than by real time, but never later.
+- **What `send` returns** is an `int64_t`: the message's sequence number, or -1 (`FULL`) or -3 (`TERMINATED`). A program that ignores it calls `atto_send`, which returns nothing. `Ack` and `SendError` are the same number.
 - **`on_start`** runs before the next message is handled, as a step of its own, or after the last one. Its starting values wait in `atto_init` until then. When it panics, the actor ends, and the program goes on. When `main` fails, it does not run.
-- **Limits:** 1,024 actors, 1,024 waiting messages, and 1,024 more that only actors can send. An actor's send beyond that panics with code 16, which the guest Wasm never uses. The reference host in `tests/support/reference.mjs` has the same limits and queue rule, so both print in the same order.
+- **Limits:** 1,024 actors, 1,024 waiting messages, and 1,024 more that only actors can send. An actor's send beyond that is refused as `FULL`, or panics with code 16 if the program ignores the result, which the guest Wasm never uses. The reference host in `tests/support/reference.mjs` has the same limits and queue rule, so both print in the same order.
 
 ## Recursion
 

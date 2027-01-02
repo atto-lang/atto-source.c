@@ -1,0 +1,26 @@
+// Built for little memory: two messages can wait when `main` sends, and one more
+// when an actor does. The actor is told when there is no place.
+// flags: ["-DATTO_MAIL_CAPACITY=2", "-DATTO_TURN_MAIL_CAPACITY=1"]
+// stdout: "0\n1\nmain\nfull at 2\nfull at 1\n0\n1\n0\n"
+// status: "RESULT:0"
+// reference: "RESULT:0"
+define actor Child as
+    receive(ActorMail<int> mail): void { stdio.println(mail.value); return; }
+end
+define actor Parent as
+    receive(ActorMail<int> mail): void {
+        val c = spawn Child();
+        for let int i = 0; i < 5; i = i + 1 do
+            if c.send(i).is_err() then stdio.print("full at "); stdio.println(i); return; fi
+        done
+        return;
+    }
+end
+pub fnc main(): int {
+    val p = spawn Parent();
+    stdio.println(p.send(1).is_ok() ? 0 : 9);
+    stdio.println(1);
+    stdio.println("main");
+    p.send(2);
+    return 0;
+}
